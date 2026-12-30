@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Pythagorean Theorem — Mathpro Animation Engine V1</title>
+  <link rel="stylesheet" href="../../engine/styles/mathpro-theme.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "gsap": "/node_modules/gsap/index.js"
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02060f;
+      color: #f8fafc;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    .lesson-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    .lesson-viewport-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #02060f;
+      padding: 10px 14px 6px;
+    }
+
+    #lesson-container {
+      width: 100%;
+      height: 100%;
+      max-width: 1920px;
+      aspect-ratio: 16 / 9;
+      max-height: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .lesson-controls {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      padding: 9px 16px;
+      background: rgba(7, 14, 29, 0.96);
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.9);
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .ctrl-btn:hover { border-color: #38bdf8; background: rgba(29, 78, 216, 0.35); }
+    .ctrl-btn.is-primary { background: #0284c7; border-color: #38bdf8; }
+    .ctrl-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .scrubber-wrap {
+      flex: 1 1 240px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 210px;
+    }
+
+    #scrubber { flex: 1; accent-color: #38bdf8; cursor: pointer; height: 6px; }
+
+    .readout {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      min-width: 146px;
+      text-align: right;
+    }
+
+    .scene-jumps { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    .theme-select {
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 9px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .status { font-size: 12px; color: #94a3b8; margin-left: auto; }
+  </style>
+</head>
+<body>
+  <div class="lesson-shell">
+    <div class="lesson-viewport-wrap">
+      <div id="lesson-container"></div>
+    </div>
+    <div class="lesson-controls" role="region" aria-label="Lesson playback controls">
+      <button id="btn-play" class="ctrl-btn is-primary" type="button">Play</button>
+      <button id="btn-pause" class="ctrl-btn" type="button">Pause</button>
+      <button id="btn-restart" class="ctrl-btn" type="button">Restart</button>
+
+      <div class="scrubber-wrap">
+        <input id="scrubber" type="range" min="0" max="55" step="0.033333" value="0" aria-label="Timeline scrubber" />
+        <span id="time-readout" class="readout">0.00s / 55.00s • F0</span>
+      </div>
+
+      <div class="scene-jumps" aria-label="Scene jump buttons">
+        <button class="ctrl-btn" data-jump="4.5" type="button">S1</button>
+        <button class="ctrl-btn" data-jump="12.5" type="button">S2</button>
+        <button class="ctrl-btn" data-jump="25.0" type="button">S3</button>
+        <button class="ctrl-btn" data-jump="39.2" type="button">S4a</button>
+        <button class="ctrl-btn" data-jump="41.8" type="button">S4b</button>
+        <button class="ctrl-btn" data-jump="53.0" type="button">S5</button>
+      </div>
+
+      <select id="theme-select" class="theme-select" aria-label="Theme selector">
+        <option value="pythagorean-classic">Pythagorean Classic</option>
+        <option value="mathpro-default">Mathpro Dark</option>
+        <option value="mathpro-light">Mathpro Light</option>
+      </select>
+
+      <span id="lesson-status" class="status">Loading…</span>
+    </div>
+  </div>
+  <script type="module" src="./player.js"></script>
+</body>
+</html>
