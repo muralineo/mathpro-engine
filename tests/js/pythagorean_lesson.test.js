@@ -423,3 +423,119 @@ test('Scene 4 HUD separates block-transfer progress from final 9 + 16 = 25 equal
 
   engine.dispose();
 });
+
+test('Direct cross-scene seek (4.5 -> 41.8 -> 4.5) resets inactive scene4-hud counterValue deterministically', async () => {
+  const { engine } = makeEngine();
+  await buildLessonScene(engine, PYTH_CONFIG);
+
+  engine.seek(0);
+  engine.seek(4.5);
+  const snapA = engine.getStateSnapshot();
+  assert.equal(engine.sceneManager.getComponent('scene4_proof', 'scene4-hud').state.counterValue, 0);
+
+  engine.seek(41.8);
+  assert.equal(engine.sceneManager.getComponent('scene4_proof', 'scene4-hud').state.counterValue, 25);
+
+  // Direct jump back to Scene 1 without passing through any earlier Scene 4 frame
+  engine.seek(4.5);
+  const snapB = engine.getStateSnapshot();
+  assert.equal(engine.sceneManager.getComponent('scene4_proof', 'scene4-hud').state.counterValue, 0);
+  assert.deepEqual(snapB, snapA);
+
+  // Transfer-completion contract: getLandedCounts() stays 25 after Scene 5 dissolves meshes
+  engine.seek(46.0);
+  const cubes = engine.sceneManager.getComponent('scene4_proof', 'unit-cubes-25');
+  assert.equal(cubes.state.dissolveProgress, 1);
+  assert.equal(cubes.greenBlocks[0].mesh.visible, false);
+  assert.deepEqual(cubes.getLandedCounts(), {
+    green: 16,
+    blue: 9,
+    total: 25,
+    greenTotal: 16,
+    blueTotal: 9,
+    totalExpected: 25
+  });
+
+  engine.dispose();
+});
+
+test('Block landing boundary timestamps transition counts and final equality exactly on landing frames', async () => {
+  const { engine } = makeEngine();
+  await buildLessonScene(engine, PYTH_CONFIG);
+
+  const cubes = engine.sceneManager.getComponent('scene4_proof', 'unit-cubes-25');
+  const hud = engine.sceneManager.getComponent('scene4_proof', 'scene4-hud');
+  const plain = () => hud._mainEl.innerHTML.replace(/<[^>]+>/g, '');
+
+  const cases = [
+    { t: 35.29, green: 0, blue: 0, total: 0, text: '0 / 25 blocks placed' },
+    { t: 35.30, green: 1, blue: 0, total: 1, text: '1 / 25 blocks placed' },
+    { t: 37.20, green: 16, blue: 0, total: 16, text: '16 / 25 blocks placed' },
+    { t: 38.86, green: 16, blue: 0, total: 16, text: '16 / 25 blocks placed' },
+    { t: 38.87, green: 16, blue: 1, total: 17, text: '17 / 25 blocks placed' },
+    { t: 40.59, green: 16, blue: 8, total: 24, text: '24 / 25 blocks placed' },
+    { t: 40.60, green: 16, blue: 9, total: 25, text: '9 + 16 = 25' }
+  ];
+
+  for (const c of cases) {
+    engine.seek(c.t);
+    const counts = cubes.getLandedCounts();
+    assert.deepEqual(
+      { green: counts.green, blue: counts.blue, total: counts.total },
+      { green: c.green, blue: c.blue, total: c.total },
+      `Boundary count mismatch at t=${c.t}`
+    );
+    assert.equal(plain(), c.text, `Boundary HUD mismatch at t=${c.t}`);
+    if (c.total < 25) {
+      assert.ok(!plain().includes('='), `Premature equality at t=${c.t}`);
+    }
+  }
+
+  engine.dispose();
+});
+
+test('EquationRenderer supports counterExpressions alone, out-of-range thresholds, named vars, and math subtitles', () => {
+  const ctx = { documentRef: createMockDocument(), themeManager: new ThemeManager('mathpro-default') };
+
+  // Configured with counterExpressions ONLY (no expression/formula prop)
+  const eq = new EquationRenderer(
+    {
+      id: 'eq-only-ce',
+      type: 'equation_renderer',
+      props: {
+        counterExpressions: [
+          { max: 0, expression: 'Start: {{label}}' },
+          { max: 10, expression: '{{done}}/10 ({blue:{{label}}})' },
+          { max: 20, expression: 'Done = {{done}}' }
+        ],
+        counterSubtitles: [
+          { max: 20, text: 'Area = x^2 + y_1 + \\frac{1}{2}' }
+        ],
+        initialCounterValues: { done: 0, label: 'idle' }
+      }
+    },
+    ctx
+  ).create(ctx);
+
+  // Below lowest threshold (-5 <= 0)
+  eq.setCounterValues({ counter: -5, done: 0, label: 'pre' });
+  eq.update(ctx);
+  assert.equal(eq._mainEl.innerHTML, 'Start: pre');
+
+  // Subtitle math markup formatted even WITHOUT color tokens
+  assert.ok(eq._subtitleEl.innerHTML.includes('<sup>2</sup>'));
+  assert.ok(eq._subtitleEl.innerHTML.includes('<sub>1</sub>'));
+  assert.ok(eq._subtitleEl.innerHTML.includes('mp-frac'));
+
+  // Mid threshold with color token + named variable interpolation
+  eq.setCounterValues({ counter: 5, done: 5, label: 'run' });
+  eq.update(ctx);
+  assert.equal(eq._mainEl.innerHTML, '5/10 (<span class="mp-hl-blue">run</span>)');
+
+  // Above highest threshold (9999 > 20 -> falls back to last rule)
+  eq.setCounterValues({ counter: 9999, done: 20, label: 'end' });
+  eq.update(ctx);
+  assert.equal(eq._mainEl.innerHTML, 'Done = 20');
+
+  eq.dispose();
+});

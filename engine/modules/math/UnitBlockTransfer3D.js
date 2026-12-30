@@ -246,7 +246,14 @@ export class UnitBlockTransfer3D extends BaseComponent {
   }
 
   /**
-   * Returns exact counts of blocks physically landed at their target slots.
+   * Returns transfer-completion counts for green, blue, and total blocks.
+   *
+   * API Contract:
+   *   Counts reflect whether each block has completed its transfer from source
+   *   to target slot based on `(spawnProgress, transferGreen, transferBlue)`.
+   *   Counts intentionally remain at their completed totals even after
+   *   `dissolveProgress` fades or hides the meshes in a later recap scene, so
+   *   subsequent visual dissolution does not retroactively erase proof progress.
    */
   getLandedCounts() {
     const spawn = Math.max(0, Math.min(1, this.state.spawnProgress));

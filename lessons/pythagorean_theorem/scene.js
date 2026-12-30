@@ -21,11 +21,10 @@ export async function buildLessonScene(engine, configOrUrl = './lesson.config.js
     const hud = eng.sceneManager.getComponent('scene4_proof', 'scene4-hud');
 
     // Keep Scene 4 HUD progress strictly synchronized with the exact number
-    // of physically landed unit blocks, revealing 9 + 16 = 25 only at 25/25.
+    // of landed unit blocks across EVERY timeline seek (including direct
+    // non-contiguous cross-scene jumps where scene4_proof is inactive).
     if (cubes && hud) {
-      const originalSeek = hud.seek.bind(hud);
-      hud.seek = (localTime, ctx) => {
-        originalSeek(localTime, ctx);
+      const syncHud = () => {
         const counts = cubes.getLandedCounts();
         hud.setCounterValues({
           counter: counts.total,
@@ -33,6 +32,13 @@ export async function buildLessonScene(engine, configOrUrl = './lesson.config.js
           blue: counts.blue
         });
       };
+      timeline.eventCallback('onUpdate', syncHud);
+      const originalSeek = hud.seek.bind(hud);
+      hud.seek = (localTime, ctx) => {
+        originalSeek(localTime, ctx);
+        syncHud();
+      };
+      syncHud();
     }
 
     // Scene 2: reveal gold 90° right-angle marker and pulse hypotenuse c

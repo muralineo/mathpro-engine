@@ -186,7 +186,9 @@ export class EquationRenderer extends BaseComponent {
 
   _applySubtitle(el) {
     const raw = this._resolveSubtitleText();
-    if (/\{[a-zA-Z0-9_-]+:[^{}]+\}/.test(raw)) {
+    // Format whenever math markup (\frac, ^, _) or color tokens ({key:text}) appear
+    const hasMarkup = /\\frac\{|\^[a-zA-Z0-9{]|_[a-zA-Z0-9{]|\{[a-zA-Z0-9_-]+:[^{}]+\}/.test(raw);
+    if (hasMarkup) {
       el.innerHTML = formatMathExpression(raw);
     } else {
       el.textContent = raw;
