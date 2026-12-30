@@ -350,3 +350,76 @@ test('Full Pythagorean Theorem 5-scene lesson loads, seeks deterministically, sw
   engine.dispose();
   assert.equal(container.children.length, 0);
 });
+
+test('Scene 4 HUD separates block-transfer progress from final 9 + 16 = 25 equality and matches landed meshes', async () => {
+  const { engine } = makeEngine();
+  await buildLessonScene(engine, PYTH_CONFIG);
+
+  const cubes = engine.sceneManager.getComponent('scene4_proof', 'unit-cubes-25');
+  const hud = engine.sceneManager.getComponent('scene4_proof', 'scene4-hud');
+
+  const countPhysicallyLanded = () => {
+    let green = 0;
+    let blue = 0;
+    if (cubes.state.spawnProgress > 0.001) {
+      for (const b of cubes.greenBlocks) {
+        if (Math.hypot(b.mesh.position.x - b.tx, b.mesh.position.z - b.tz) < 1e-4) green += 1;
+      }
+      for (const b of cubes.blueBlocks) {
+        if (Math.hypot(b.mesh.position.x - b.tx, b.mesh.position.z - b.tz) < 1e-4) blue += 1;
+      }
+    }
+    return { green, blue, total: green + blue };
+  };
+
+  // Sample across Scene 4 before transfer, during green transfer, during blue transfer, and after completion
+  const sampleTimes = [31.5, 34.5, 36.0, 37.2, 39.2, 40.6, 41.8];
+  const seenAt = new Map();
+
+  for (const t of sampleTimes) {
+    engine.seek(t);
+    const actual = countPhysicallyLanded();
+    const reported = cubes.getLandedCounts();
+    assert.deepEqual(
+      { green: reported.green, blue: reported.blue, total: reported.total },
+      actual,
+      `Landed count mismatch at t=${t}`
+    );
+
+    const html = hud._mainEl.innerHTML;
+    const plain = html.replace(/<[^>]+>/g, '');
+    const sub = hud._subtitleEl.textContent || hud._subtitleEl.innerHTML;
+    const subPlain = sub.replace(/<[^>]+>/g, '');
+    seenAt.set(t, { total: actual.total, html, plain, sub, subPlain });
+
+    if (actual.total < 25) {
+      assert.equal(plain, `${actual.total} / 25 blocks placed`, `Expected exact progress text at t=${t}`);
+      assert.ok(!plain.includes('='), `False equality displayed before 25/25 at t=${t}: ${plain}`);
+      if (actual.total === 0) {
+        assert.ok(subPlain.includes('Ready: 0/16 green + 0/9 blue'), `Expected ready subtitle at t=${t}: ${subPlain}`);
+      } else {
+        assert.ok(
+          subPlain.includes(`Placed: ${actual.green}/16 green + ${actual.blue}/9 blue`),
+          `Expected exact green/blue breakdown at t=${t}: ${subPlain}`
+        );
+      }
+    } else {
+      assert.equal(plain, '9 + 16 = 25', `Expected final equality at t=${t}: ${plain}`);
+      assert.ok(subPlain.includes('Exact match: 9 cm² + 16 cm² = 25 cm²'), `Expected final match subtitle at t=${t}: ${subPlain}`);
+    }
+  }
+
+  // Explicitly confirm completion before Scene 5 (t=43.0)
+  assert.equal(seenAt.get(41.8).total, 25);
+  assert.equal(seenAt.get(40.6).total, 25);
+  assert.ok(seenAt.get(39.2).total > 16 && seenAt.get(39.2).total < 25, `Expected mid-blue transfer at 39.2s, got ${seenAt.get(39.2).total}`);
+
+  // Backward seek from 41.8s -> 39.2s -> 36.0s -> 31.5s restores exact progress text & hides final equality
+  for (const t of [41.8, 39.2, 36.0, 31.5]) {
+    engine.seek(t);
+    assert.equal(hud._mainEl.innerHTML, seenAt.get(t).html, `Backward seek HUD mismatch at t=${t}`);
+    assert.equal(hud._subtitleEl.textContent || hud._subtitleEl.innerHTML, seenAt.get(t).sub);
+  }
+
+  engine.dispose();
+});

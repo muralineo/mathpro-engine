@@ -15,8 +15,17 @@ function escapeHtml(text) {
     .replace(/'/g, '&#39;');
 }
 
-export function formatMathExpression(raw, counterText = null) {
-  const substituted = counterText !== null ? String(raw).replace(/\{\{counter\}\}/g, counterText) : String(raw);
+export function formatMathExpression(raw, counterTextOrVars = null) {
+  let substituted = String(raw);
+  if (typeof counterTextOrVars === 'string') {
+    substituted = substituted.replace(/\{\{counter\}\}/g, counterTextOrVars);
+  } else if (counterTextOrVars && typeof counterTextOrVars === 'object') {
+    substituted = substituted.replace(/\{\{([a-zA-Z0-9_-]+)\}\}/g, (match, key) =>
+      Object.prototype.hasOwnProperty.call(counterTextOrVars, key)
+        ? String(counterTextOrVars[key])
+        : match
+    );
+  }
   const safe = escapeHtml(substituted);
   // Replace \frac{num}{den}
   let html = safe.replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, (_m, num, den) => {
@@ -40,10 +49,11 @@ export class EquationRenderer extends BaseComponent {
     super.validateProps(props, config);
     const hasExpr =
       (typeof props.expression === 'string' && props.expression.trim().length > 0) ||
-      (typeof props.formula === 'string' && props.formula.trim().length > 0);
+      (typeof props.formula === 'string' && props.formula.trim().length > 0) ||
+      (Array.isArray(props.counterExpressions) && props.counterExpressions.length > 0);
     if (!hasExpr) {
       throw new ComponentConfigError(
-        `EquationRenderer '${config?.id}' requires props.expression or props.formula.`,
+        `EquationRenderer '${config?.id}' requires props.expression, props.formula, or props.counterExpressions.`,
         config?.id,
         EquationRenderer.componentType
       );
@@ -74,13 +84,19 @@ export class EquationRenderer extends BaseComponent {
       root.appendChild(eyebrow);
     }
 
-    const expr = this.props.expression || this.props.formula;
+    const expr = this.props.expression || this.props.formula || '';
     this._exprTemplate = expr;
-    this._hasCounterPlaceholder = String(expr).includes('{{counter}}');
-    this._lastCounterDisplay = null;
+    this._counterExpressions = Array.isArray(this.props.counterExpressions)
+      ? this.props.counterExpressions
+      : null;
+    this.counterVars = { ...(this.props.initialCounterValues || {}) };
+    this._hasCounterPlaceholder =
+      String(expr).includes('{{') || Boolean(this._counterExpressions && this._counterExpressions.length > 0);
+    this._lastRenderKey = null;
+
     const main = doc.createElement('div');
     main.className = 'mp-equation-main';
-    main.innerHTML = formatMathExpression(expr, this._getCounterDisplay());
+    main.innerHTML = formatMathExpression(this._resolveExpressionTemplate(), this._getTemplateVars());
     this._mainEl = main;
     if (this.props.color && context.themeManager) {
       main.style.color = context.themeManager.resolveColor(this.props.color);
@@ -107,15 +123,24 @@ export class EquationRenderer extends BaseComponent {
     if (this.props.subtitle || (this._counterSubtitles && this._counterSubtitles.length > 0)) {
       const sub = doc.createElement('div');
       sub.className = 'mp-equation-subtitle';
-      sub.textContent = this._resolveSubtitleText();
+      this._applySubtitle(sub);
       root.appendChild(sub);
       this._subtitleEl = sub;
     }
 
+    this._lastRenderKey = this._computeRenderKey();
     this._baseTransform = layoutPos === 'center' ? 'translate(-50%, -50%)' : '';
     this.element = root;
     this.update(context);
     return this;
+  }
+
+  setCounterValues(values = {}) {
+    if (!values || typeof values !== 'object') return;
+    this.counterVars = { ...this.counterVars, ...values };
+    if (Number.isFinite(values.counter)) {
+      this.state.counterValue = values.counter;
+    }
   }
 
   _getCounterDisplay() {
@@ -126,18 +151,50 @@ export class EquationRenderer extends BaseComponent {
     return String(val);
   }
 
+  _getTemplateVars() {
+    return { ...this.counterVars, counter: this._getCounterDisplay() };
+  }
+
+  _resolveExpressionTemplate() {
+    const val = Math.round(this.state.counterValue || 0);
+    if (this._counterExpressions && this._counterExpressions.length > 0) {
+      for (const rule of this._counterExpressions) {
+        if (val <= rule.max) return rule.expression;
+      }
+      return this._counterExpressions[this._counterExpressions.length - 1].expression;
+    }
+    return this._exprTemplate;
+  }
+
   _resolveSubtitleText() {
     const val = Math.round(this.state.counterValue || 0);
+    const vars = this._getTemplateVars();
     if (this._counterSubtitles && this._counterSubtitles.length > 0) {
+      let tpl = this._counterSubtitles[this._counterSubtitles.length - 1].text;
       for (const rule of this._counterSubtitles) {
         if (val <= rule.max) {
-          return String(rule.text).replace(/\{\{counter\}\}/g, String(val));
+          tpl = rule.text;
+          break;
         }
       }
-      const last = this._counterSubtitles[this._counterSubtitles.length - 1];
-      return String(last.text).replace(/\{\{counter\}\}/g, String(val));
+      return String(tpl).replace(/\{\{([a-zA-Z0-9_-]+)\}\}/g, (match, key) =>
+        Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match
+      );
     }
     return this.props.subtitle || '';
+  }
+
+  _applySubtitle(el) {
+    const raw = this._resolveSubtitleText();
+    if (/\{[a-zA-Z0-9_-]+:[^{}]+\}/.test(raw)) {
+      el.innerHTML = formatMathExpression(raw);
+    } else {
+      el.textContent = raw;
+    }
+  }
+
+  _computeRenderKey() {
+    return JSON.stringify([this._resolveExpressionTemplate(), this._getTemplateVars()]);
   }
 
   applyTheme(_theme, themeManager) {
@@ -149,14 +206,17 @@ export class EquationRenderer extends BaseComponent {
   update() {
     this.applyTransformToElement(this._baseTransform);
     if (this._hasCounterPlaceholder || this._counterSubtitles) {
-      const display = this._getCounterDisplay();
-      if (display !== this._lastCounterDisplay) {
-        this._lastCounterDisplay = display;
+      const key = this._computeRenderKey();
+      if (key !== this._lastRenderKey) {
+        this._lastRenderKey = key;
         if (this._mainEl && this._hasCounterPlaceholder) {
-          this._mainEl.innerHTML = formatMathExpression(this._exprTemplate, display);
+          this._mainEl.innerHTML = formatMathExpression(
+            this._resolveExpressionTemplate(),
+            this._getTemplateVars()
+          );
         }
         if (this._subtitleEl && this._counterSubtitles) {
-          this._subtitleEl.textContent = this._resolveSubtitleText();
+          this._applySubtitle(this._subtitleEl);
         }
       }
     }

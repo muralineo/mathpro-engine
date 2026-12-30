@@ -238,14 +238,48 @@ export class UnitBlockTransfer3D extends BaseComponent {
     }
   }
 
+  _blockLandingRatio(idx, count, transferProgress) {
+    const flightSpan = count > 1 ? 0.44 : 1;
+    const flightStagger = count > 1 ? (1 - flightSpan) / (count - 1) : 0;
+    const flStart = idx * flightStagger;
+    return Math.max(0, Math.min(1, (transferProgress - flStart) / flightSpan));
+  }
+
+  /**
+   * Returns exact counts of blocks physically landed at their target slots.
+   */
+  getLandedCounts() {
+    const spawn = Math.max(0, Math.min(1, this.state.spawnProgress));
+    const tGreen = Math.max(0, Math.min(1, this.state.transferGreen));
+    const tBlue = Math.max(0, Math.min(1, this.state.transferBlue));
+
+    let green = 0;
+    let blue = 0;
+    if (spawn > 0.001) {
+      const gCount = this.layout.greenBlocks.length;
+      for (let i = 0; i < gCount; i += 1) {
+        if (this._blockLandingRatio(i, gCount, tGreen) >= 1 - 1e-6) green += 1;
+      }
+      const bCount = this.layout.blueBlocks.length;
+      for (let i = 0; i < bCount; i += 1) {
+        if (this._blockLandingRatio(i, bCount, tBlue) >= 1 - 1e-6) blue += 1;
+      }
+    }
+    return {
+      green,
+      blue,
+      total: green + blue,
+      greenTotal: this.b * this.b,
+      blueTotal: this.a * this.a,
+      totalExpected: this.c * this.c
+    };
+  }
+
   _updateGroup(blocks, spawnProgress, transferProgress, spawnOffset, alpha) {
     const baseY = 0.06;
     const count = blocks.length;
     const spawnSpan = 0.38;
     const spawnStagger = count > 1 ? (1 - spawnOffset - spawnSpan) / (count - 1) : 0;
-
-    const flightSpan = count > 1 ? 0.44 : 1;
-    const flightStagger = count > 1 ? (1 - flightSpan) / (count - 1) : 0;
 
     for (let idx = 0; idx < count; idx += 1) {
       const b = blocks[idx];
@@ -253,8 +287,7 @@ export class UnitBlockTransfer3D extends BaseComponent {
       const spRaw = Math.max(0, Math.min(1, (spawnProgress - spStart) / spawnSpan));
       const scaleVal = spRaw <= 0.001 ? 0.001 : Math.max(0.001, easeOutBack(spRaw));
 
-      const flStart = idx * flightStagger;
-      const flRaw = Math.max(0, Math.min(1, (transferProgress - flStart) / flightSpan));
+      const flRaw = this._blockLandingRatio(idx, count, transferProgress);
       const p = easeInOutQuad(flRaw);
 
       b.mesh.visible = this.state.visible && spRaw > 0.001 && alpha > 0.001;

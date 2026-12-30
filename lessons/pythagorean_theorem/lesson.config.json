@@ -405,13 +405,17 @@
           "props": {
             "layout": "top-left",
             "eyebrow": "Unit Area Verification (1 cm² Blocks)",
-            "expression": "{blue:9} + {green:16} = {orange:{{counter}}}",
-            "counterZeroText": "?",
-            "counterSubtitles": [
-              { "max": 0, "text": "9 blue unit cubes + 16 green unit cubes" },
-              { "max": 24, "text": "Filling Square C: {{counter}} of 25 cm²" },
-              { "max": 999, "text": "Exact match: 9 cm² + 16 cm² = 25 cm²" }
+            "expression": "{orange:{{counter}}} / 25 blocks placed",
+            "counterExpressions": [
+              { "max": 24, "expression": "{orange:{{counter}}} / 25 blocks placed" },
+              { "max": 999, "expression": "{blue:9} + {green:16} = {orange:25}" }
             ],
+            "counterSubtitles": [
+              { "max": 0, "text": "Ready: {green:0}/16 green + {blue:0}/9 blue" },
+              { "max": 24, "text": "Placed: {green:{{green}}}/16 green + {blue:{{blue}}}/9 blue" },
+              { "max": 999, "text": "Exact match: {blue:9 cm²} + {green:16 cm²} = {orange:25 cm²}" }
+            ],
+            "initialCounterValues": { "green": 0, "blue": 0 },
             "initialOpacity": 0,
             "initialCounterValue": 0
           }
@@ -421,9 +425,7 @@
         { "target": "scene4-hud", "type": "fade_down_in", "at": 1.2, "duration": 0.8 },
         { "target": "unit-cubes-25", "type": "spawn_blocks", "at": 1.8, "duration": 1.6 },
         { "target": "unit-cubes-25", "type": "transfer_green", "at": 3.8, "duration": 3.4 },
-        { "target": "scene4-hud", "type": "animate_counter", "at": 4.6, "duration": 2.8, "params": { "from": 0, "to": 16 } },
         { "target": "unit-cubes-25", "type": "transfer_blue", "at": 7.5, "duration": 3.1 },
-        { "target": "scene4-hud", "type": "animate_counter", "at": 8.4, "duration": 2.3, "params": { "to": 25 } },
         { "target": "scene4-hud", "type": "fade_up_out", "at": 12.4, "duration": 0.6 }
       ],
       "transition": { "type": "camera_bridge", "duration": 0.0 }

@@ -18,6 +18,22 @@ export async function buildLessonScene(engine, configOrUrl = './lesson.config.js
     const sqB = eng.sceneManager.getComponent('scene3_squares', 'square-b');
     const sqC = eng.sceneManager.getComponent('scene3_squares', 'square-c');
     const cubes = eng.sceneManager.getComponent('scene4_proof', 'unit-cubes-25');
+    const hud = eng.sceneManager.getComponent('scene4_proof', 'scene4-hud');
+
+    // Keep Scene 4 HUD progress strictly synchronized with the exact number
+    // of physically landed unit blocks, revealing 9 + 16 = 25 only at 25/25.
+    if (cubes && hud) {
+      const originalSeek = hud.seek.bind(hud);
+      hud.seek = (localTime, ctx) => {
+        originalSeek(localTime, ctx);
+        const counts = cubes.getLandedCounts();
+        hud.setCounterValues({
+          counter: counts.total,
+          green: counts.green,
+          blue: counts.blue
+        });
+      };
+    }
 
     // Scene 2: reveal gold 90° right-angle marker and pulse hypotenuse c
     if (tri) {
