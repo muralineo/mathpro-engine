@@ -194,7 +194,11 @@ export class SceneManager {
       if (isActive) {
         transitionState = this.computeTransitionState(scene, time);
         if (scene.overlay) {
-          scene.overlay.style.opacity = String(transitionState.overlayOpacity);
+          // When transitionCurtain is mounted, it fades both 3D WebGL and 2D overlays uniformly;
+          // keep overlay opacity at 1 during 'fade' to avoid double-fading (p * p).
+          const overlayOpacity =
+            this.transitionCurtain && transitionState.type === 'fade' ? 1 : transitionState.overlayOpacity;
+          scene.overlay.style.opacity = String(overlayOpacity);
           scene.overlay.style.clipPath = transitionState.clipPath;
         }
         const localTime = Math.max(0, Math.min(scene.duration, time - scene.start));

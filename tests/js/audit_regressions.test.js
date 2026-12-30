@@ -469,3 +469,70 @@ test('Audit 10: Invalid animation timing, unsupported animation types, audio/sub
     (e) => e instanceof ConfigurationError && e.errors.some((x) => x.code === 'INVALID_ANIMATION_DURATION')
   );
 });
+
+// 11. Atomic loadConfig rollback on runtime validation errors & clean cleanup on component create() throw
+test('Audit 11: loadConfig pre-validates runtime definitions atomically and cleans up on create() errors', async () => {
+  const { engine } = makeEngine();
+  await engine.loadConfig(DEMO_CONFIG);
+  engine.seek(3.5);
+  assert.equal(engine.config.id, 'engine-stage2-demo');
+  assert.equal(engine.sceneManager.scenes.length, 3);
+
+  // Schema-valid config with unknown animation type must fail WITHOUT disturbing loaded lesson
+  const badAnimType = structuredClone(DEMO_CONFIG);
+  badAnimType.id = 'bad-anim-type';
+  badAnimType.scenes[0].animations[0].type = 'teleport_now';
+  await assert.rejects(() => engine.loadConfig(badAnimType), /Unknown animation type/);
+  assert.equal(engine.config.id, 'engine-stage2-demo');
+  assert.equal(engine.sceneManager.scenes.length, 3);
+  assert.equal(engine.sceneManager.activeSceneId, 'scene1_primitives');
+
+  // Schema-valid config with invalid component prop must fail WITHOUT disturbing loaded lesson
+  const badCompProp = structuredClone(DEMO_CONFIG);
+  badCompProp.id = 'bad-comp-prop';
+  badCompProp.scenes[0].components.push({
+    id: 'bad-box',
+    type: 'geometric_shape',
+    props: { shape: 'box', width: -5 }
+  });
+  await assert.rejects(() => engine.loadConfig(badCompProp), ComponentConfigError);
+  assert.equal(engine.config.id, 'engine-stage2-demo');
+  assert.equal(engine.sceneManager.scenes.length, 3);
+
+  // Verify uniform fade transition does not double-fade 2D overlay when curtain is active
+  engine.seek(8.2);
+  assert.equal(engine.sceneManager.activeSceneId, 'scene2_graphs_equations');
+  assert.equal(engine.sceneManager.getScene('scene2_graphs_equations').overlay.style.opacity, '1');
+  assert.ok(Number(engine.transitionCurtainEl.style.opacity) > 0 && Number(engine.transitionCurtainEl.style.opacity) < 1);
+
+  // Component throwing inside create() must clear scenes, orphaned tweens, and broken config
+  class ExplodingComponent extends BaseComponent {
+    static componentType = 'exploding_widget';
+    create() {
+      throw new Error('boom during create');
+    }
+  }
+  engine.componentRegistry.register('exploding_widget', ExplodingComponent);
+  const throwingCfg = {
+    schemaVersion: '1.0',
+    id: 'throwing-lesson',
+    title: 'Boom',
+    subject: 'general',
+    video: { width: 1280, height: 720, fps: 30, duration: 5 },
+    scenes: [
+      {
+        id: 's1',
+        start: 0,
+        duration: 5,
+        camera: { position: [0, 5, 10], keyframes: [{ at: 0, duration: 2, position: [2, 5, 10] }] },
+        components: [{ id: 'boom', type: 'exploding_widget', props: {} }]
+      }
+    ]
+  };
+  await assert.rejects(() => engine.loadConfig(throwingCfg), /boom during create/);
+  assert.equal(engine.config, null);
+  assert.equal(engine.sceneManager.scenes.length, 0);
+  assert.equal(engine.timelineManager.timeline.getChildren(true, true, true).length, 0);
+
+  engine.dispose();
+});

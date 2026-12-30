@@ -13,7 +13,7 @@ import { ComponentRegistry } from './ComponentRegistry.js';
 import { AnimationManager } from './AnimationManager.js';
 import { TimelineManager } from './TimelineManager.js';
 import { SceneManager } from './SceneManager.js';
-import { registerBuiltInComponents } from '../components/index.js';
+import { ComponentConfigError, registerBuiltInComponents } from '../components/index.js';
 
 export class MathproEngine {
   constructor(options = {}) {
@@ -253,6 +253,31 @@ export class MathproEngine {
     }
   }
 
+  _validateRuntimeDefinitions(loadedConfig) {
+    for (const sceneConfig of loadedConfig.scenes || []) {
+      for (const compConfig of sceneConfig.components || []) {
+        const ComponentClass = this.componentRegistry.get(compConfig.type);
+        if (!ComponentClass) {
+          throw new ComponentConfigError(
+            `Unknown component type '${compConfig.type}' in scene '${sceneConfig.id}'. Registered types: ${this.componentRegistry.listTypes().join(', ')}`,
+            compConfig.id,
+            compConfig.type
+          );
+        }
+        if (typeof ComponentClass.validateProps === 'function') {
+          ComponentClass.validateProps(compConfig.props || {}, compConfig);
+        }
+      }
+      for (const animSpec of sceneConfig.animations || []) {
+        if (!this.animationManager.has(animSpec.type)) {
+          throw new Error(
+            `Unknown animation type '${animSpec.type}' for target '${animSpec.target}' in scene '${sceneConfig.id}'.`
+          );
+        }
+      }
+    }
+  }
+
   async loadConfig(configOrUrl, { assetBaseUrl = '' } = {}) {
     if (!this.initialized) this.init();
 
@@ -260,6 +285,10 @@ export class MathproEngine {
       typeof configOrUrl === 'string'
         ? await this.configurationManager.loadFromUrl(configOrUrl)
         : this.configurationManager.load(configOrUrl);
+
+    // Pre-validate component types, component props, and animation types BEFORE
+    // mutating or disposing the currently loaded lesson.
+    this._validateRuntimeDefinitions(loaded);
 
     this.timelineManager.pause();
     this.sceneManager.dispose();
@@ -288,6 +317,8 @@ export class MathproEngine {
       });
     } catch (err) {
       this.sceneManager.dispose();
+      this.timelineManager.configure({ duration: 10, fps: 30 });
+      this.config = null;
       throw err;
     }
 
