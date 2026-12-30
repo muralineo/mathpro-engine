@@ -61,9 +61,35 @@
       },
       "components": [
         {
+          "id": "floor-grid",
+          "type": "object_3d",
+          "props": { "primitive": "floor", "size": 90, "yOffset": -0.01, "persist": true }
+        },
+        {
+          "id": "coordinate-grid",
+          "type": "object_3d",
+          "props": {
+            "primitive": "radial_shader_grid",
+            "size": 66,
+            "persist": true,
+            "initialRevealProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
           "id": "scene-chip",
           "type": "progress_indicator",
-          "props": { "label": "GEOMETRY • RIGHT TRIANGLES" }
+          "props": {
+            "variant": "chip",
+            "label": "GEOMETRY • RIGHT TRIANGLES",
+            "persist": true,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "progress-bar",
+          "type": "progress_indicator",
+          "props": { "variant": "bar", "persist": true }
         },
         {
           "id": "main-title",
@@ -71,23 +97,27 @@
           "props": {
             "eyebrow": "Geometric Proof in 3D",
             "title": "THE PYTHAGOREAN THEOREM",
-            "subtitle": "Why do the two smaller squares add up to the largest?"
+            "subtitle": "Why do the two smaller squares add up to the largest?",
+            "initialOpacity": 0
           }
         },
         {
-          "id": "coordinate-grid",
-          "type": "object_3d",
-          "props": { "primitive": "radial_shader_grid", "size": 66 }
-        },
-        {
           "id": "right-triangle-345",
-          "type": "geometric_shape",
-          "props": { "shape": "right_triangle_3d", "a": 3, "b": 4, "c": 5, "unit": "cm" }
+          "type": "custom",
+          "props": {
+            "component": "right_triangle_3d",
+            "a": 3,
+            "b": 4,
+            "position": [-2.0, 0.0, 1.5],
+            "persist": true,
+            "initialDrawProgress": 0
+          }
         }
       ],
       "animations": [
         { "target": "coordinate-grid", "type": "radial_reveal", "at": 0.0, "duration": 3.2, "ease": "power2.out" },
         { "target": "main-title", "type": "fade_up_in", "at": 0.35, "duration": 0.9, "ease": "power3.out" },
+        { "target": "scene-chip", "type": "fade_in", "at": 0.6, "duration": 1.2, "ease": "power2.out" },
         { "target": "right-triangle-345", "type": "draw_edges", "at": 1.4, "duration": 3.2, "ease": "power3.out" },
         { "target": "main-title", "type": "fade_up_out", "at": 5.7, "duration": 0.8, "ease": "power2.in" }
       ],
@@ -119,16 +149,71 @@
         ]
       },
       "components": [
-        { "id": "lbl-a", "type": "label_3d", "props": { "text": "a = 3 cm", "color": "blue", "anchor": [-0.72, 0.45, -1.5] } },
-        { "id": "lbl-b", "type": "label_3d", "props": { "text": "b = 4 cm", "color": "green", "anchor": [2.0, 0.45, 0.65] } },
-        { "id": "lbl-c", "type": "label_3d", "props": { "text": "c = 5 cm", "color": "orange", "anchor": [2.48, 0.45, -2.05] } },
-        { "id": "lbl-90", "type": "label_3d", "props": { "text": "90°", "variant": "angle-badge", "anchor": [0.42, 0.55, -0.42] } },
+        {
+          "id": "lbl-a",
+          "type": "label_3d",
+          "props": {
+            "text": "a = 3 cm",
+            "variant": "pill",
+            "color": "blue",
+            "anchor": [-2.72, 0.45, 0.0],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-b",
+          "type": "label_3d",
+          "props": {
+            "text": "b = 4 cm",
+            "variant": "pill",
+            "color": "green",
+            "anchor": [0.0, 0.45, 2.15],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-c",
+          "type": "label_3d",
+          "props": {
+            "text": "c = 5 cm",
+            "variant": "pill",
+            "color": "orange",
+            "anchor": [0.48, 0.45, -0.55],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-90",
+          "type": "label_3d",
+          "props": {
+            "text": "90°",
+            "variant": "angle-badge",
+            "color": "gold",
+            "anchor": [-1.36, 0.55, 0.90],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "hypotenuse-arrow",
+          "type": "arrow_annotation",
+          "props": {
+            "from": [-1.35, 0.48, 0.85],
+            "to": [-0.15, 0.48, -0.15],
+            "arcHeight": 0.45,
+            "headLength": 0.24,
+            "headRadius": 0.09,
+            "color": "gold",
+            "initialDrawProgress": 0,
+            "initialOpacity": 0
+          }
+        },
         {
           "id": "hypotenuse-caption",
           "type": "typography_overlay",
           "props": {
             "variant": "caption-bar",
-            "text": "The hypotenuse (c) is always the longest side of a right-angled triangle, directly opposite the 90° angle."
+            "text": "The hypotenuse (c) is always the longest side of a right-angled triangle, directly opposite the 90° angle.",
+            "initialOpacity": 0
           }
         }
       ],
@@ -137,9 +222,16 @@
         { "target": "lbl-b", "type": "fade_in", "at": 2.2, "duration": 0.7 },
         { "target": "lbl-c", "type": "fade_in", "at": 2.8, "duration": 0.7 },
         { "target": "lbl-90", "type": "fade_in", "at": 3.5, "duration": 0.7 },
+        { "target": "hypotenuse-arrow", "type": "draw_edges", "at": 3.9, "duration": 0.8 },
         { "target": "hypotenuse-caption", "type": "fade_up_in", "at": 4.2, "duration": 0.9 },
-        { "target": "hypotenuse-caption", "type": "fade_down_out", "at": 7.3, "duration": 0.7 }
-      ]
+        { "target": "hypotenuse-arrow", "type": "fade_out", "at": 7.1, "duration": 0.6 },
+        { "target": "hypotenuse-caption", "type": "fade_down_out", "at": 7.3, "duration": 0.7 },
+        { "target": "lbl-a", "type": "fade_out", "at": 7.4, "duration": 0.5 },
+        { "target": "lbl-b", "type": "fade_out", "at": 7.4, "duration": 0.5 },
+        { "target": "lbl-c", "type": "fade_out", "at": 7.4, "duration": 0.5 },
+        { "target": "lbl-90", "type": "fade_out", "at": 7.4, "duration": 0.5 }
+      ],
+      "transition": { "type": "camera_bridge", "duration": 0.0 }
     },
     {
       "id": "scene3_squares",
@@ -175,12 +267,88 @@
         ]
       },
       "components": [
-        { "id": "square-a", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 3, "color": "blue" } },
-        { "id": "square-b", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 4, "color": "green" } },
-        { "id": "square-c", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 5, "color": "orange" } },
-        { "id": "lbl-sqA", "type": "label_3d", "props": { "title": "Square A", "math": "3 × 3 = 9 cm²", "anchor": [-1.5, 0.55, -1.5] } },
-        { "id": "lbl-sqB", "type": "label_3d", "props": { "title": "Square B", "math": "4 × 4 = 16 cm²", "anchor": [2.0, 0.55, 2.0] } },
-        { "id": "lbl-sqC", "type": "label_3d", "props": { "title": "Square C", "math": "5 × 5 = 25 cm²", "anchor": [3.5, 0.55, -3.5] } }
+        {
+          "id": "square-a",
+          "type": "custom",
+          "props": {
+            "component": "grid_square_3d",
+            "side": 3,
+            "divisions": 3,
+            "color": "blue",
+            "darkColor": "#0369A1",
+            "position": [-2.0, 0.0, 0.0],
+            "extrudeAxis": "-x",
+            "persist": true,
+            "initialExtrudeProgress": 0
+          }
+        },
+        {
+          "id": "square-b",
+          "type": "custom",
+          "props": {
+            "component": "grid_square_3d",
+            "side": 4,
+            "divisions": 4,
+            "color": "green",
+            "darkColor": "#047857",
+            "position": [0.0, 0.0, 1.5],
+            "extrudeAxis": "+z",
+            "persist": true,
+            "initialExtrudeProgress": 0
+          }
+        },
+        {
+          "id": "square-c",
+          "type": "custom",
+          "props": {
+            "component": "grid_square_3d",
+            "side": 5,
+            "divisions": 5,
+            "color": "orange",
+            "darkColor": "#C2410C",
+            "position": [0.0, 0.0, 0.0],
+            "rotationY": -0.6435011087932844,
+            "extrudeAxis": "-z",
+            "persist": true,
+            "initialExtrudeProgress": 0
+          }
+        },
+        {
+          "id": "lbl-sqA",
+          "type": "label_3d",
+          "props": {
+            "title": "Square A • a²",
+            "math": "3 × 3 = 9 cm²",
+            "variant": "card",
+            "color": "blue",
+            "anchor": [-3.5, 0.55, 0.0],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-sqB",
+          "type": "label_3d",
+          "props": {
+            "title": "Square B • b²",
+            "math": "4 × 4 = 16 cm²",
+            "variant": "card",
+            "color": "green",
+            "anchor": [0.0, 0.55, 3.5],
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-sqC",
+          "type": "label_3d",
+          "props": {
+            "title": "Square C • c²",
+            "math": "5 × 5 = 25 cm²",
+            "variant": "card",
+            "color": "orange",
+            "anchor": [1.5, 0.55, -2.0],
+            "initialOpacity": 0
+          }
+        }
       ],
       "animations": [
         { "target": "square-a", "type": "extrude_outward", "at": 1.5, "duration": 1.8, "ease": "power3.inOut" },
@@ -188,8 +356,12 @@
         { "target": "square-b", "type": "extrude_outward", "at": 4.5, "duration": 1.8, "ease": "power3.inOut" },
         { "target": "lbl-sqB", "type": "fade_in", "at": 6.0, "duration": 0.7 },
         { "target": "square-c", "type": "extrude_outward", "at": 7.5, "duration": 1.9, "ease": "power3.inOut" },
-        { "target": "lbl-sqC", "type": "fade_in", "at": 9.1, "duration": 0.7 }
-      ]
+        { "target": "lbl-sqC", "type": "fade_in", "at": 9.1, "duration": 0.7 },
+        { "target": "lbl-sqA", "type": "fade_out", "at": 14.2, "duration": 0.6 },
+        { "target": "lbl-sqB", "type": "fade_out", "at": 14.2, "duration": 0.6 },
+        { "target": "lbl-sqC", "type": "fade_out", "at": 14.2, "duration": 0.6 }
+      ],
+      "transition": { "type": "camera_bridge", "duration": 0.0 }
     },
     {
       "id": "scene4_proof",
@@ -204,8 +376,8 @@
             "at": 0.0,
             "duration": 2.0,
             "ease": "power2.inOut",
-            "position": [-0.2, 19.2, 7.8],
-            "target": [-0.35, 0.15, 0.35],
+            "position": [-0.4, 21.8, 9.0],
+            "target": [-0.85, 0.15, 0.35],
             "fov": 35,
             "orthoBlend": 1.0
           }
@@ -214,25 +386,49 @@
       "components": [
         {
           "id": "unit-cubes-25",
-          "type": "object_3d",
-          "props": { "primitive": "pythagorean_unit_cubes", "blueCount": 9, "greenCount": 16, "totalCount": 25 }
+          "type": "custom",
+          "props": {
+            "component": "unit_block_transfer_3d",
+            "a": 3,
+            "b": 4,
+            "c": 5,
+            "position": [-2.0, 0.0, 1.5],
+            "persistUntil": "scene5_theorem",
+            "initialSpawnProgress": 0,
+            "initialTransferGreen": 0,
+            "initialTransferBlue": 0
+          }
         },
         {
           "id": "scene4-hud",
           "type": "equation_renderer",
           "props": {
+            "layout": "top-left",
             "eyebrow": "Unit Area Verification (1 cm² Blocks)",
-            "expression": "9 + 16 = 25"
+            "expression": "{orange:{{counter}}} / 25 blocks placed",
+            "counterExpressions": [
+              { "max": 24, "expression": "{orange:{{counter}}} / 25 blocks placed" },
+              { "max": 999, "expression": "{blue:9} + {green:16} = {orange:25}" }
+            ],
+            "counterSubtitles": [
+              { "max": 0, "text": "Ready: {green:0}/16 green + {blue:0}/9 blue" },
+              { "max": 24, "text": "Placed: {green:{{green}}}/16 green + {blue:{{blue}}}/9 blue" },
+              { "max": 999, "text": "Exact match: {blue:9 cm²} + {green:16 cm²} = {orange:25 cm²}" }
+            ],
+            "initialCounterValues": { "green": 0, "blue": 0 },
+            "initialOpacity": 0,
+            "initialCounterValue": 0
           }
         }
       ],
       "animations": [
         { "target": "scene4-hud", "type": "fade_down_in", "at": 1.2, "duration": 0.8 },
-        { "target": "unit-cubes-25", "type": "spawn_cubes", "at": 1.8, "duration": 1.6 },
-        { "target": "unit-cubes-25", "type": "transfer_green_to_c", "at": 3.8, "duration": 3.4 },
-        { "target": "unit-cubes-25", "type": "transfer_blue_to_c", "at": 7.5, "duration": 3.1 },
+        { "target": "unit-cubes-25", "type": "spawn_blocks", "at": 1.8, "duration": 1.6 },
+        { "target": "unit-cubes-25", "type": "transfer_green", "at": 3.8, "duration": 3.4 },
+        { "target": "unit-cubes-25", "type": "transfer_blue", "at": 7.5, "duration": 3.1 },
         { "target": "scene4-hud", "type": "fade_up_out", "at": 12.4, "duration": 0.6 }
-      ]
+      ],
+      "transition": { "type": "camera_bridge", "duration": 0.0 }
     },
     {
       "id": "scene5_theorem",
@@ -266,9 +462,15 @@
           "id": "theorem-panel",
           "type": "equation_renderer",
           "props": {
+            "layout": "top-right",
             "tag": "The Pythagorean Theorem",
-            "formula": "a² + b² = c²",
-            "steps": ["3² + 4² = 5²", "9 + 16 = 25"]
+            "formula": "{blue:a}^2 + {green:b}^2 = {orange:c}^2",
+            "steps": [
+              "{blue:3}^2 + {green:4}^2 = {orange:5}^2",
+              "{blue:9} + {green:16} = {orange:25}"
+            ],
+            "initialOpacity": 0,
+            "initialStepProgress": 0
           }
         },
         {
@@ -276,14 +478,17 @@
           "type": "typography_overlay",
           "props": {
             "variant": "bottom-banner",
-            "text": "THE SUM OF THE SQUARES OF THE TWO SHORTER SIDES EQUALS THE SQUARE OF THE HYPOTENUSE."
+            "text": "THE SUM OF THE SQUARES OF THE TWO SHORTER SIDES EQUALS THE SQUARE OF THE HYPOTENUSE.",
+            "initialOpacity": 0
           }
         }
       ],
       "animations": [
-        { "target": "theorem-panel", "type": "reveal_steps", "at": 2.0, "duration": 5.0 },
+        { "target": "theorem-panel", "type": "fade_up_in", "at": 2.0, "duration": 0.9 },
+        { "target": "theorem-panel", "type": "reveal_steps", "at": 4.4, "duration": 2.6 },
         { "target": "final-statement", "type": "fade_up_in", "at": 7.6, "duration": 1.1 }
-      ]
+      ],
+      "transition": { "type": "camera_bridge", "duration": 0.0 }
     }
   ],
   "audio": {

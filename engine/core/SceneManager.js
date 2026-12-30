@@ -29,12 +29,38 @@ export class SceneManager {
     this.scenes = [];
     this.scenesById = new Map();
     this.activeSceneId = null;
+    this.persistentGroup = null;
+    this.persistentOverlay = null;
+    this.persistentEntries = [];
   }
 
   buildScenes(config, timeline, engineContext = {}) {
     this.dispose();
 
     const ordered = [...(config.scenes || [])].sort((a, b) => a.start - b.start);
+    const sceneEndsById = new Map(ordered.map((s) => [s.id, s.start + s.duration]));
+    const hasPersistent = ordered.some((s) =>
+      (s.components || []).some((c) => Boolean(c.props?.persist) || typeof c.props?.persistUntil === 'string')
+    );
+
+    if (hasPersistent) {
+      this.persistentGroup = new THREE.Group();
+      this.persistentGroup.name = 'scene:persistent';
+      this.persistentGroup.visible = false;
+      this.rootScene.add(this.persistentGroup);
+
+      if (this.overlayRoot && this.documentRef && typeof this.documentRef.createElement === 'function') {
+        const pOverlay = this.documentRef.createElement('div');
+        pOverlay.className = 'mp-scene-overlay mp-persistent-overlay';
+        if (typeof pOverlay.setAttribute === 'function') {
+          pOverlay.setAttribute('data-scene-id', 'persistent');
+        }
+        pOverlay.style.display = 'none';
+        pOverlay.style.opacity = '1';
+        this.overlayRoot.appendChild(pOverlay);
+        this.persistentOverlay = pOverlay;
+      }
+    }
 
     ordered.forEach((sceneConfig, index) => {
       const group = new THREE.Group();
@@ -82,11 +108,32 @@ export class SceneManager {
         };
         const instance = this.componentRegistry.create(compConfig, compContext);
         instance.create(compContext);
-        if (instance.object3D) {
-          group.add(instance.object3D);
-        }
-        if (instance.element && overlay) {
-          overlay.appendChild(instance.element);
+        const persist = Boolean(compConfig.props?.persist) || typeof compConfig.props?.persistUntil === 'string';
+        if (persist) {
+          const untilId = compConfig.props?.persistUntil;
+          const persistEnd =
+            typeof untilId === 'string' && sceneEndsById.has(untilId)
+              ? sceneEndsById.get(untilId)
+              : Infinity;
+          if (instance.object3D) {
+            this.persistentGroup.add(instance.object3D);
+          }
+          if (instance.element && this.persistentOverlay) {
+            this.persistentOverlay.appendChild(instance.element);
+          }
+          this.persistentEntries.push({
+            comp: instance,
+            ownerScene: sceneRecord,
+            start: sceneRecord.start,
+            end: persistEnd
+          });
+        } else {
+          if (instance.object3D) {
+            group.add(instance.object3D);
+          }
+          if (instance.element && overlay) {
+            overlay.appendChild(instance.element);
+          }
         }
         components.push(instance);
         componentsById.set(compConfig.id, instance);
@@ -215,12 +262,45 @@ export class SceneManager {
           transition: transitionState
         };
         for (const comp of scene.components) {
+          if (comp.props?.persist || typeof comp.props?.persistUntil === 'string') continue;
           comp.seek(localTime, seekCtx);
           comp.update(seekCtx);
         }
       } else if (scene.overlay) {
         scene.overlay.style.opacity = '0';
         scene.overlay.style.clipPath = '';
+      }
+    }
+
+    // Deterministically synchronize cross-scene persistent components
+    if (this.persistentGroup) {
+      this.persistentGroup.visible = Boolean(active);
+    }
+    if (this.persistentOverlay) {
+      this.persistentOverlay.style.display = active ? 'block' : 'none';
+    }
+    for (const entry of this.persistentEntries) {
+      const { comp, ownerScene, start, end } = entry;
+      const inWindow = Boolean(active) && time >= start - 1e-6 && time <= end + 1e-6;
+      if (inWindow) {
+        const persistCtx = {
+          ...engineContext,
+          scene: active || ownerScene,
+          ownerScene,
+          time,
+          localTime: Math.max(0, time - start),
+          sceneIndex: active ? active.index : ownerScene.index,
+          sceneCount: this.scenes.length,
+          duration: engineContext.duration ?? ownerScene.end,
+          cameraManager: this.cameraManager,
+          themeManager: this.themeManager,
+          transition: transitionState
+        };
+        comp.seek(persistCtx.localTime, persistCtx);
+        comp.update(persistCtx);
+      } else {
+        if (comp.object3D) comp.object3D.visible = false;
+        if (comp.element) comp.element.style.visibility = 'hidden';
       }
     }
 
@@ -262,6 +342,15 @@ export class SceneManager {
         scene.overlay.parentNode.removeChild(scene.overlay);
       }
     }
+    if (this.persistentGroup && this.persistentGroup.parent) {
+      this.persistentGroup.parent.remove(this.persistentGroup);
+    }
+    this.persistentGroup = null;
+    if (this.persistentOverlay && this.persistentOverlay.parentNode) {
+      this.persistentOverlay.parentNode.removeChild(this.persistentOverlay);
+    }
+    this.persistentOverlay = null;
+    this.persistentEntries = [];
     this.scenes = [];
     this.scenesById.clear();
     this.activeSceneId = null;

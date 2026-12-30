@@ -108,3 +108,19 @@ python -m unittest discover -s tests -v
 python -m pipeline.validate demo/demo.config.json
 python -m pipeline.validate lessons/pythagorean_theorem/lesson.config.json
 ```
+
+---
+
+## 5. Stage 3 Reusable Math Module & Enhancements
+
+### Parametric Math Components (`engine/modules/math/`)
+Registered via `registerMathComponents(engine.componentRegistry, engine.animationManager)` and referenced in declarative configs with `"type": "custom"` and `"props": { "component": "<name>", ... }` (preserving Stage 1 JSON Schema compatibility):
+
+- **`RightTriangle3D` (`right_triangle_3d`)** — Supports arbitrary positive legs `(a, b)`, computes exact `c = hypot(a, b)` and `hypAngle = -atan2(a, b)`, renders beveled interior slab, 3 pivoted color-coded edge bars, vertex pins, and a gold `90°` marker.
+- **`GridSquare3D` (`grid_square_3d`)** — Parametric `side × side` translucent clearcoat square with 4-bar glowing border, internal `divisions × divisions` unit gridlines, and hinged outward extrusion along `-x`, `+x`, `-z`, or `+z`.
+- **`UnitBlockTransfer3D` (`unit_block_transfer_3d`)** — Discrete unit-cube rearrangement proof strictly validated for **positive integer Pythagorean triples** (`a, b, c ∈ Z⁺` with `a² + b² = c²`). Uses `computePythagoreanUnitSlots(a, b, c)` to tile `b²` green and `a²` blue blocks into Square C's `c × c` rotated lattice with zero overlap. Arbitrary non-integer triangles are rejected with `ComponentConfigError`.
+
+### Generic Engine Enhancements (Zero Pythagorean Hardcoding)
+- **Cross-scene persistence (`SceneManager.js`):** Components with `props.persist: true` or `props.persistUntil: "<sceneId>"` mount into a shared persistent 3D group / 2D overlay layer, remain visible only inside `[ownerScene.start, persistEnd]` (hiding on interior gaps or backward seeks prior to `ownerScene.start`), and dispose cleanly with their owning scene.
+- **Generic equation color tokens & counter (`EquationRenderer.js`, `AnimationManager.js`):** Safe `{colorKey:text}` tokens render `<span class="mp-hl-colorKey">text</span>`, and `animate_counter` deterministically tweens `state.counterValue` for `{{counter}}` templates and `counterSubtitles`.
+- **Pre-finalize lesson hook (`MathproEngine.loadConfig`):** Optional `onBeforeFinalize(timeline, engine)` lets lesson `sceneEntry` modules schedule cross-scene choreography deterministically inside the engine's atomic load/rollback lifecycle.

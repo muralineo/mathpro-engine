@@ -256,12 +256,16 @@ export class MathproEngine {
   _validateRuntimeDefinitions(loadedConfig) {
     for (const sceneConfig of loadedConfig.scenes || []) {
       for (const compConfig of sceneConfig.components || []) {
-        const ComponentClass = this.componentRegistry.get(compConfig.type);
+        const ComponentClass = this.componentRegistry.resolveClass(compConfig);
         if (!ComponentClass) {
+          const requestedName =
+            compConfig.type === 'custom' && typeof compConfig.props?.component === 'string'
+              ? compConfig.props.component
+              : compConfig.type;
           throw new ComponentConfigError(
-            `Unknown component type '${compConfig.type}' in scene '${sceneConfig.id}'. Registered types: ${this.componentRegistry.listTypes().join(', ')}`,
+            `Unknown component type '${requestedName}' in scene '${sceneConfig.id}'. Registered types: ${this.componentRegistry.listTypes().join(', ')}`,
             compConfig.id,
-            compConfig.type
+            requestedName
           );
         }
         if (typeof ComponentClass.validateProps === 'function') {
@@ -278,7 +282,7 @@ export class MathproEngine {
     }
   }
 
-  async loadConfig(configOrUrl, { assetBaseUrl = '' } = {}) {
+  async loadConfig(configOrUrl, { assetBaseUrl = '', onBeforeFinalize = null } = {}) {
     if (!this.initialized) this.init();
 
     const loaded =
@@ -315,6 +319,9 @@ export class MathproEngine {
         width: this.width,
         height: this.height
       });
+      if (typeof onBeforeFinalize === 'function') {
+        onBeforeFinalize(timeline, this);
+      }
     } catch (err) {
       this.sceneManager.dispose();
       this.timelineManager.configure({ duration: 10, fps: 30 });

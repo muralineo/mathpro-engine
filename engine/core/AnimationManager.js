@@ -237,6 +237,37 @@ export class AnimationManager {
       tl.to(comp.state, { emissiveBoost: peak, duration: half, ease: 'sine.inOut', immediateRender: false }, at);
       tl.to(comp.state, { emissiveBoost: 0, duration: half, ease: 'sine.inOut', immediateRender: false }, at + half);
     });
+
+    // Deterministic numeric counter (e.g., progressive totals, step counts, telemetry)
+    this.register('animate_counter', (tl, comp, spec, at) => {
+      const dur = num(spec.duration, 1.5);
+      const params = spec.params || {};
+      const toVal = num(params.to, 100);
+      if (Number.isFinite(params.from)) {
+        tl.fromTo(
+          comp.state,
+          { counterValue: params.from },
+          {
+            counterValue: toVal,
+            duration: dur,
+            ease: spec.ease || 'power1.inOut',
+            immediateRender: false
+          },
+          at
+        );
+      } else {
+        tl.to(
+          comp.state,
+          {
+            counterValue: toVal,
+            duration: dur,
+            ease: spec.ease || 'power1.inOut',
+            immediateRender: false
+          },
+          at
+        );
+      }
+    });
   }
 
   register(type, handler, { override = false } = {}) {
