@@ -4,6 +4,10 @@
   "description": "Reusable educational animation production engine for Mathpro (Mathematics, Science, and AI) using Three.js, GSAP, Selenium, Chrome, and FFmpeg.",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/js/*.test.js",
+    "demo": "node demo/server.js"
+  },
   "dependencies": {
     "gsap": "^3.15.1",
     "three": "^0.188.0"

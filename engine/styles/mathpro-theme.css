@@ -1,0 +1,562 @@
+/* Mathpro Animation Engine V1 — Theme & 2D Overlay Styles */
+
+:root,
+[data-mp-theme-mode="dark"] {
+  --mp-bg: #040914;
+  --mp-scene-bg: #040B18;
+  --mp-navy: #061022;
+  --mp-surface: rgba(6, 14, 30, 0.9);
+  --mp-surface-strong: rgba(5, 12, 26, 0.94);
+  --mp-surface-border: rgba(148, 163, 184, 0.28);
+  --mp-text: #F8FAFC;
+  --mp-text-secondary: #CBD5E1;
+  --mp-text-muted: #94A3B8;
+  --mp-primary: #38BDF8;
+  --mp-accent-royal: #1D4ED8;
+  --mp-accent-blue: #38BDF8;
+  --mp-accent-green: #34D399;
+  --mp-accent-orange: #FB923C;
+  --mp-accent-gold: #FDE047;
+  --mp-accent-purple: #A78BFA;
+  --mp-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'DejaVu Sans', sans-serif;
+  --mp-font-display: 'Inter Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mp-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --mp-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  --mp-glow-primary: 0 0 28px rgba(56, 189, 248, 0.28);
+  --mp-vignette: radial-gradient(ellipse at center, rgba(4, 9, 20, 0) 56%, rgba(2, 6, 15, 0.56) 100%);
+  --mp-title-shadow: 0 4px 30px rgba(14, 165, 233, 0.35), 0 0 60px rgba(56, 189, 248, 0.22);
+  --mp-chip-bg: rgba(7, 15, 32, 0.8);
+  --mp-divider: rgba(148, 163, 184, 0.22);
+  --mp-bar-track: rgba(148, 163, 184, 0.2);
+}
+
+[data-mp-theme-mode="light"] {
+  --mp-bg: #F8FAFC;
+  --mp-scene-bg: #EEF2F7;
+  --mp-navy: #E2E8F0;
+  --mp-surface: rgba(255, 255, 255, 0.92);
+  --mp-surface-strong: rgba(255, 255, 255, 0.97);
+  --mp-surface-border: rgba(15, 23, 42, 0.16);
+  --mp-text: #0F172A;
+  --mp-text-secondary: #334155;
+  --mp-text-muted: #64748B;
+  --mp-primary: #0284C7;
+  --mp-accent-royal: #1D4ED8;
+  --mp-accent-blue: #0284C7;
+  --mp-accent-green: #059669;
+  --mp-accent-orange: #EA580C;
+  --mp-accent-gold: #CA8A04;
+  --mp-accent-purple: #7C3AED;
+  --mp-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  --mp-glow-primary: 0 0 22px rgba(2, 132, 199, 0.18);
+  --mp-vignette: radial-gradient(ellipse at center, rgba(248, 250, 252, 0) 64%, rgba(148, 163, 184, 0.22) 100%);
+  --mp-title-shadow: 0 2px 16px rgba(2, 132, 199, 0.12);
+  --mp-chip-bg: rgba(255, 255, 255, 0.88);
+  --mp-divider: rgba(15, 23, 42, 0.14);
+  --mp-bar-track: rgba(15, 23, 42, 0.12);
+}
+
+/* Stage layers — strict separation between 3D WebGL and 2D HTML/CSS overlays */
+.mp-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--mp-bg);
+  color: var(--mp-text);
+  font-family: var(--mp-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+.mp-webgl-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+.mp-webgl-layer canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.mp-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: var(--mp-vignette);
+}
+
+.mp-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  overflow: hidden;
+}
+
+.mp-scene-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: opacity, clip-path;
+}
+
+.mp-transition-curtain {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background: var(--mp-scene-bg);
+  opacity: 0;
+}
+
+/* 1. AnimatedTitle */
+.mp-animated-title {
+  position: absolute;
+  top: 7%;
+  left: 6%;
+  right: 6%;
+  text-align: center;
+  will-change: transform, opacity;
+}
+
+.mp-animated-title[data-align="left"] {
+  text-align: left;
+  right: auto;
+  max-width: 58%;
+}
+
+.mp-animated-title[data-align="right"] {
+  text-align: right;
+  left: auto;
+  max-width: 58%;
+}
+
+.mp-title-eyebrow {
+  font-size: clamp(12px, 1.05vw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--mp-primary);
+  margin-bottom: 10px;
+}
+
+.mp-title-main {
+  font-family: var(--mp-font-display);
+  font-size: clamp(28px, 3.6vw, 66px);
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  line-height: 1.08;
+  color: var(--mp-text);
+  text-shadow: var(--mp-title-shadow);
+}
+
+.mp-title-subtitle {
+  margin-top: 10px;
+  font-size: clamp(14px, 1.35vw, 24px);
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  color: var(--mp-text-secondary);
+}
+
+.mp-title-rule {
+  width: min(260px, 32%);
+  height: 3px;
+  margin: 18px auto 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(56, 189, 248, 0) 0%,
+    var(--mp-accent-blue) 28%,
+    var(--mp-accent-green) 54%,
+    var(--mp-accent-orange) 80%,
+    rgba(251, 146, 60, 0) 100%
+  );
+}
+
+.mp-animated-title[data-align="left"] .mp-title-rule {
+  margin-left: 0;
+}
+
+.mp-animated-title[data-align="right"] .mp-title-rule {
+  margin-right: 0;
+}
+
+/* 2. TypographyOverlay */
+.mp-typography {
+  position: absolute;
+  will-change: transform, opacity;
+  box-sizing: border-box;
+}
+
+.mp-typography--caption-bar {
+  bottom: 5.5%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(86%, 1240px);
+  padding: clamp(12px, 1.2vw, 20px) clamp(20px, 2.2vw, 40px);
+  border-radius: 16px;
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-surface-border);
+  box-shadow: var(--mp-shadow);
+  text-align: center;
+  backdrop-filter: blur(8px);
+}
+
+.mp-typography--caption-bar .mp-typography-text {
+  font-size: clamp(14px, 1.55vw, 28px);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--mp-text-secondary);
+}
+
+.mp-typography--bottom-banner {
+  bottom: 4.5%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(92%, 1480px);
+  padding: clamp(12px, 1.15vw, 18px) clamp(20px, 2.2vw, 40px);
+  border-radius: 16px;
+  background: var(--mp-surface-strong);
+  border: 1.5px solid var(--mp-primary);
+  box-shadow: var(--mp-shadow), var(--mp-glow-primary);
+  text-align: center;
+}
+
+.mp-typography--bottom-banner .mp-typography-text {
+  font-family: var(--mp-font-display);
+  font-size: clamp(13px, 1.35vw, 24px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--mp-text);
+}
+
+.mp-typography--callout {
+  top: 12%;
+  left: 5%;
+  max-width: min(44%, 560px);
+  padding: clamp(12px, 1.1vw, 18px) clamp(16px, 1.4vw, 24px);
+  border-radius: 14px;
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-surface-border);
+  border-left: 4px solid var(--mp-primary);
+  box-shadow: var(--mp-shadow);
+}
+
+.mp-typography--callout .mp-typography-title {
+  font-size: clamp(11px, 0.8vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--mp-primary);
+  margin-bottom: 6px;
+}
+
+.mp-typography--callout .mp-typography-text {
+  font-size: clamp(13px, 1.1vw, 20px);
+  line-height: 1.45;
+  color: var(--mp-text);
+}
+
+.mp-typography--floating {
+  top: 10%;
+  left: 5%;
+  color: var(--mp-text);
+  font-size: clamp(14px, 1.25vw, 22px);
+  font-weight: 600;
+}
+
+/* 3. EquationRenderer */
+.mp-equation-card {
+  position: absolute;
+  top: 10%;
+  left: 5%;
+  min-width: min(260px, 34%);
+  max-width: min(46%, 640px);
+  padding: clamp(16px, 1.5vw, 28px) clamp(20px, 2vw, 36px);
+  border-radius: 18px;
+  background: var(--mp-surface);
+  border: 1.5px solid var(--mp-surface-border);
+  box-shadow: var(--mp-shadow);
+  backdrop-filter: blur(8px);
+  will-change: transform, opacity;
+}
+
+.mp-equation-card[data-position="top-right"] {
+  left: auto;
+  right: 5%;
+}
+
+.mp-equation-card[data-position="center"] {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.mp-equation-card[data-position="bottom-left"] {
+  top: auto;
+  bottom: 12%;
+}
+
+.mp-equation-card[data-position="bottom-right"] {
+  top: auto;
+  left: auto;
+  right: 5%;
+  bottom: 12%;
+}
+
+.mp-equation-eyebrow {
+  font-size: clamp(11px, 0.8vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--mp-text-muted);
+  margin-bottom: 10px;
+}
+
+.mp-equation-main {
+  font-family: var(--mp-font-display);
+  font-size: clamp(22px, 2.7vw, 50px);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+  color: var(--mp-text);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.08em;
+}
+
+.mp-equation-main sup,
+.mp-equation-step sup {
+  font-size: 0.56em;
+  line-height: 0;
+  vertical-align: super;
+  margin-left: 1px;
+}
+
+.mp-equation-main sub,
+.mp-equation-step sub {
+  font-size: 0.58em;
+  line-height: 0;
+  vertical-align: sub;
+  margin-left: 1px;
+}
+
+.mp-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.16em;
+  font-size: 0.72em;
+  line-height: 1.05;
+}
+
+.mp-frac-num {
+  padding: 0 0.22em 0.08em;
+  border-bottom: 2px solid currentColor;
+}
+
+.mp-frac-den {
+  padding: 0.08em 0.22em 0;
+}
+
+.mp-equation-steps {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mp-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-equation-step {
+  font-family: var(--mp-font-display);
+  font-size: clamp(16px, 1.75vw, 32px);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--mp-text-secondary);
+  will-change: opacity, transform;
+}
+
+.mp-equation-subtitle {
+  margin-top: 10px;
+  font-size: clamp(12px, 0.95vw, 17px);
+  color: var(--mp-text-muted);
+}
+
+/* 6. Diagram (2D SVG Overlay mode) */
+.mp-diagram-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: opacity, transform;
+}
+
+.mp-diagram-svg {
+  width: 82%;
+  height: 70%;
+  overflow: visible;
+}
+
+/* 9. Label3D */
+.mp-label-3d {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.mp-label-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 15px;
+  border-radius: 10px;
+  background: var(--mp-surface);
+  border: 1.5px solid var(--mp-accent-color, var(--mp-primary));
+  color: var(--mp-text);
+  font-size: clamp(12px, 1.1vw, 20px);
+  font-weight: 700;
+  box-shadow: var(--mp-shadow);
+}
+
+.mp-label-pill .mp-label-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--mp-accent-color, var(--mp-primary));
+  box-shadow: 0 0 10px var(--mp-accent-color, var(--mp-primary));
+  flex-shrink: 0;
+}
+
+.mp-label-badge {
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: var(--mp-surface);
+  border: 1.5px solid var(--mp-accent-color, var(--mp-accent-gold));
+  color: var(--mp-accent-color, var(--mp-accent-gold));
+  font-size: clamp(12px, 1vw, 18px);
+  font-weight: 800;
+  box-shadow: var(--mp-shadow);
+}
+
+.mp-label-card {
+  padding: 9px 16px;
+  border-radius: 12px;
+  background: var(--mp-surface);
+  border: 1.5px solid var(--mp-accent-color, var(--mp-primary));
+  text-align: center;
+  box-shadow: var(--mp-shadow);
+}
+
+.mp-label-card-title {
+  font-size: clamp(10px, 0.72vw, 13px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--mp-accent-color, var(--mp-primary));
+  margin-bottom: 2px;
+}
+
+.mp-label-card-math {
+  font-size: clamp(13px, 1.15vw, 21px);
+  font-weight: 800;
+  color: var(--mp-text);
+}
+
+.mp-label-plain {
+  font-size: clamp(13px, 1.1vw, 20px);
+  font-weight: 700;
+  color: var(--mp-accent-color, var(--mp-text));
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+/* 10. ProgressIndicator */
+.mp-progress-chip {
+  position: absolute;
+  top: 4%;
+  right: 3.5%;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--mp-chip-bg);
+  border: 1px solid var(--mp-surface-border);
+  font-size: clamp(10px, 0.72vw, 13px);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--mp-text-muted);
+}
+
+.mp-progress-bar-wrap {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--mp-bar-track);
+}
+
+.mp-progress-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--mp-accent-blue), var(--mp-accent-green), var(--mp-accent-orange));
+}
+
+.mp-progress-steps {
+  position: absolute;
+  top: 4%;
+  left: 3.5%;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--mp-chip-bg);
+  border: 1px solid var(--mp-surface-border);
+}
+
+.mp-progress-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mp-bar-track);
+  transition: none;
+}
+
+.mp-progress-step-dot.is-active {
+  background: var(--mp-primary);
+  box-shadow: 0 0 10px var(--mp-primary);
+}
+
+.mp-progress-step-dot.is-complete {
+  background: var(--mp-accent-green);
+}
+
+.mp-progress-step-label {
+  font-size: clamp(10px, 0.72vw, 13px);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mp-text-muted);
+}
+
+/* Color utility tokens */
+.mp-hl-blue { color: var(--mp-accent-blue); }
+.mp-hl-green { color: var(--mp-accent-green); }
+.mp-hl-orange { color: var(--mp-accent-orange); }
+.mp-hl-gold { color: var(--mp-accent-gold); }
+.mp-hl-purple { color: var(--mp-accent-purple); }
+.mp-hl-primary { color: var(--mp-primary); }
