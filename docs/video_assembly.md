@@ -2,7 +2,7 @@
 
 Stage 4.2 converts validated Stage 4.1 frame sequences (`output/<lesson_id>/frames/`) into final constant-frame-rate MP4 videos using FFmpeg, and verifies every output with FFprobe before promoting it atomically.
 
-> Stage 4.2 covers **silent video assembly and output validation only**. Narration, audio mixing, BGM, and subtitles belong to Stage 4.3+.
+> Stage 4.2 covers silent video assembly and FFprobe validation. **Stage 4.3.1 adds narration audio integration and deterministic sample-accurate timing** without altering silent Stage 4.2 mode. BGM, SFX, ducking, and subtitles belong to later Stage 4.3 increments.
 
 ## Prerequisites: FFmpeg and FFprobe
 
@@ -55,7 +55,19 @@ Defaults are read from the lesson configuration's `video` section when present, 
 | Quality (CRF) | `--crf` | `18` | integer `0..51` |
 | Preset | `--preset` | `medium` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow` |
 
-`yuv420p` requires even frame width and height. All assembled videos use constant frame rate (`-vsync cfr -r <fps>`), no audio track (`-an`), and fast-start web playback (`-movflags +faststart`).
+`yuv420p` requires even frame width and height. All assembled videos use constant frame rate (`-vsync cfr -r <fps>`) and fast-start web playback (`-movflags +faststart`). When no narration clips are assigned (or `--silent` is passed), `-an` is used (silent Stage 4.2 mode).
+
+## Stage 4.3.1 Narration Integration
+
+When `audio.narration` contains assigned audio clips (`file` is non-null):
+
+- **Config fields:** Reads `id`, `sceneId`, `file`, `start`, optional `declaredDuration`, optional `maxDuration`, and optional `text`. Never invents defaults for omitted duration constraints.
+- **Audio validation:** Enforces lesson-directory path containment via `resolve_lesson_path()`, verifies existence and nonzero size, probes actual audio duration via FFprobe, and rejects corrupt files, invalid `start` times, `actual_duration > maxDuration`, or clips extending past the scheduled video duration. Clips are **never** silently shifted, sped up, or time-stretched.
+- **Encoding settings:** Reads `video.audioCodec` (`aac`), `video.audioSampleRate` (`48000` or `44100`), and `video.audioBitrate` (`192k`) from lesson config. Output audio is standardized to **2-channel stereo** (`-ac 2`).
+- **Deterministic timing & mixing:** Each clip is resampled to the target sample rate/layout, delayed by exact integer samples (`adelay=<start_samples>S:all=1`), padded and trimmed to `total_samples`, preserving intentional silence gaps. Multiple clips are mixed with `amix=inputs=N:duration=first:dropout_transition=0,volume=N` (compatible with FFmpeg 4.3+ through FFmpeg 7+); overlapping windows are recorded in `narration.overlaps`.
+- **Extended FFprobe validation:** Preserves all 8 Stage 4.2 video checks and adds 5 audio checks: `audio_stream_present`, `audio_codec`, `audio_sample_rate`, `audio_channels`, and `audio_duration`.
+- **CLI flags:** Pass `--silent` to force silent Stage 4.2 assembly/validation, or `--require-narration` to fail if no narration clips are assigned or any clip has `file: null` (mutually exclusive, exit code `2`).
+- **Manifest:** `video_manifest.json` includes a `narration` section (`enabled`, `mode`, `audio_settings`, `clips`, `unassigned_clip_ids`, `overlaps`, `total_samples`) alongside `last_attempt` and `current_output`.
 
 ## CLI Usage
 
