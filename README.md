@@ -10,7 +10,8 @@ Reusable educational animation production engine for **Mathpro** (Mathematics, S
 - **Stage 3 (Complete):** Reusable parametric math module (`engine/modules/math/` — `RightTriangle3D`, `GridSquare3D`, `UnitBlockTransfer3D`), minimal generic engine enhancements (`props.persist`/`persistUntil`, custom component lookup, generic `EquationRenderer` color tokens & `animate_counter`), complete 5-scene / 55-second Pythagorean Theorem migration (`lessons/pythagorean_theorem/`), interactive lesson browser player, and lesson regression tests.
 - **Stage 4.1 (Complete):** Reusable Python deterministic frame rendering pipeline (`pipeline/render.py`, `pipeline/renderer/`) using Selenium + Headless Chrome, loopback asset server with root containment, parallel non-overlapping workers, Pillow frame validation, atomic `render_manifest.json`, unit tests, and opt-in real-browser integration test.
 - **Stage 4.2 (Complete):** FFmpeg MP4 video assembly and FFprobe output validation (`pipeline/assemble.py`, `pipeline/video/`), atomic temporary MP4 promotion, existing-output preservation, atomic `video_manifest.json`, opt-in `--assemble`/`--assemble-only`/`--validate-video` flags on `pipeline.render`, unit tests, and auto-gated real FFmpeg integration test.
-- **Stage 4.3 (Pending):** Audio mixing, narration placement, BGM, and subtitle generation.
+- **Stage 4.3.1 (Complete):** Narration audio integration (`pipeline/video/narration.py`), sample-accurate placement and deterministic overlap mixing via FFmpeg without time-stretching, lesson-config AAC encoding (`video.audioCodec`, `video.audioSampleRate`, `video.audioBitrate`), extended FFprobe audio checks, `--silent`/`--require-narration` CLI options, and unit + real-FFmpeg integration tests.
+- **Stage 4.3.2+ (Pending):** Background music, sound effects, audio ducking, and subtitle generation.
 - **Stage 5 (Pending):** End-to-end smoke rendering, sample MP4, and final documentation.
 
 ## Stage 4.2 Quick Start

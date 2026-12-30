@@ -30,6 +30,7 @@ from pipeline.video.assembler import (
     validate_existing_video,
 )
 from pipeline.video.ffprobe import VideoAssemblyError
+from pipeline.video.narration import NarrationError
 
 
 def _positive_int(raw: str) -> int:
@@ -97,6 +98,8 @@ def _extract_cli_target(raw_argv: Sequence[str]) -> tuple[Optional[str], Optiona
     probe.add_argument("--preset", default=None)
     probe.add_argument("--ffmpeg-binary", default=None)
     probe.add_argument("--ffprobe-binary", default=None)
+    probe.add_argument("--silent", action="store_true")
+    probe.add_argument("--require-narration", action="store_true")
     probe.add_argument("--json", action="store_true")
     try:
         ns, _ = probe.parse_known_args(list(raw_argv))
@@ -258,6 +261,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stage 4.2: Optional explicit path to the ffprobe executable.",
     )
     parser.add_argument(
+        "--silent",
+        action="store_true",
+        help="Stage 4.3.1: Force silent video assembly/validation even when narration clips are assigned.",
+    )
+    parser.add_argument(
+        "--require-narration",
+        action="store_true",
+        help="Stage 4.3.1: Fail if no narration audio clips are assigned or if any narration clip has file=null.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit the final render manifest as JSON to stdout.",
@@ -311,6 +324,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode_flags = [args.assemble, args.assemble_only, args.validate_video]
     if sum(bool(flag) for flag in mode_flags) > 1:
         parser.error("Options --assemble, --assemble-only, and --validate-video are mutually exclusive.")
+    if args.silent and args.require_narration:
+        parser.error("Options --silent and --require-narration are mutually exclusive.")
+
+    include_narration = not args.silent
 
     output_root = (
         Path(args.output_dir).resolve()
@@ -330,6 +347,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     codec=args.codec,
                     pixel_format=args.pixel_format,
                     ffprobe_binary=args.ffprobe_binary,
+                    include_narration=include_narration,
+                    require_narration=args.require_narration,
                 )
                 if args.json:
                     print(json.dumps(val_result.to_dict(), indent=2))
@@ -346,8 +365,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 preset=args.preset,
                 ffmpeg_binary=args.ffmpeg_binary,
                 ffprobe_binary=args.ffprobe_binary,
+                include_narration=include_narration,
+                require_narration=args.require_narration,
             )
-        except (SourceFrameError, VideoConfigError, RenderConfigError) as exc:
+        except (SourceFrameError, VideoConfigError, NarrationError, RenderConfigError) as exc:
             if args.json:
                 print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
             else:
@@ -417,8 +438,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             preset=args.preset,
             ffmpeg_binary=args.ffmpeg_binary,
             ffprobe_binary=args.ffprobe_binary,
+            include_narration=include_narration,
+            require_narration=args.require_narration,
         )
-    except (SourceFrameError, VideoConfigError) as exc:
+    except (SourceFrameError, VideoConfigError, NarrationError) as exc:
         if args.json:
             print(json.dumps({"status": "failed", "render": manifest.to_dict(), "error": str(exc)}, indent=2))
         else:
