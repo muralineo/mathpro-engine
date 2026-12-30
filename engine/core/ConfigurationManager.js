@@ -194,6 +194,20 @@ export class ConfigurationManager {
         addError('INVALID_TRANSITION_TYPE', `${base}.transition.type`, `Invalid transition type '${scene.transition.type}'.`);
       }
 
+      if (Array.isArray(scene?.camera?.keyframes)) {
+        scene.camera.keyframes.forEach((kf, kIdx) => {
+          const kPath = `${base}.camera.keyframes[${kIdx}]`;
+          if (!Number.isFinite(kf?.at) || kf.at < 0) {
+            addError('INVALID_CAMERA_KEYFRAME_TIME', `${kPath}.at`, `Camera keyframe 'at' must be >= 0.`);
+          } else if (Number.isFinite(scene?.duration) && kf.at > scene.duration + 1e-6) {
+            addError('CAMERA_KEYFRAME_OUT_OF_BOUNDS', kPath, `Camera keyframe ${kIdx} starts at ${kf.at}s, past scene duration (${scene.duration}s).`);
+          }
+          if (kf?.duration !== undefined && (!Number.isFinite(kf.duration) || kf.duration < 0)) {
+            addError('INVALID_CAMERA_KEYFRAME_DURATION', `${kPath}.duration`, `Camera keyframe duration must be >= 0.`);
+          }
+        });
+      }
+
       const componentIds = new Set();
       (scene?.components || []).forEach((comp, cIdx) => {
         const cPath = `${base}.components[${cIdx}]`;
@@ -225,8 +239,31 @@ export class ConfigurationManager {
         } else if (Number.isFinite(scene?.duration) && anim.at > scene.duration + 1e-6) {
           addError('ANIMATION_OUT_OF_BOUNDS', aPath, `Animation '${anim.target}' starts at ${anim.at}s, past scene duration (${scene.duration}s).`);
         }
+        if (anim?.duration !== undefined && (!Number.isFinite(anim.duration) || anim.duration < 0)) {
+          addError('INVALID_ANIMATION_DURATION', `${aPath}.duration`, `Animation 'duration' must be >= 0.`);
+        }
       });
     });
+
+    // Stage 1.1 parity: audio & subtitle path-traversal checks
+    if (config.audio && typeof config.audio === 'object') {
+      (config.audio.narration || []).forEach((clip, idx) => {
+        if (clip?.file != null && !isSafeRelativePath(clip.file)) {
+          addError('PATH_TRAVERSAL', `audio.narration[${idx}].file`, `Narration file '${clip.file}' must stay within the lesson directory.`);
+        }
+      });
+      if (config.audio.bgm?.file != null && !isSafeRelativePath(config.audio.bgm.file)) {
+        addError('PATH_TRAVERSAL', 'audio.bgm.file', `BGM file '${config.audio.bgm.file}' must stay within the lesson directory.`);
+      }
+      (config.audio.sfx || []).forEach((sfx, idx) => {
+        if (sfx?.file != null && !isSafeRelativePath(sfx.file)) {
+          addError('PATH_TRAVERSAL', `audio.sfx[${idx}].file`, `SFX file '${sfx.file}' must stay within the lesson directory.`);
+        }
+      });
+    }
+    if (config.subtitles?.file != null && !isSafeRelativePath(config.subtitles.file)) {
+      addError('PATH_TRAVERSAL', 'subtitles.file', `Subtitle file '${config.subtitles.file}' must stay within the lesson directory.`);
+    }
 
     ranges.sort((a, b) => a.start - b.start || a.sIdx - b.sIdx);
     for (let i = 1; i < ranges.length; i += 1) {

@@ -71,7 +71,15 @@ export class CameraManager {
   }
 
   getState() {
-    return { ...this.state };
+    const { px, py, pz, tx, ty, tz, fov, orthoBlend } = this.state;
+    return { px, py, pz, tx, ty, tz, fov, orthoBlend };
+  }
+
+  getMode() {
+    const b = Math.max(0, Math.min(1, this.state.orthoBlend));
+    if (b <= 0.0001) return 'perspective';
+    if (b >= 0.9999) return 'orthographic';
+    return 'blend';
   }
 
   getActiveCamera() {
@@ -119,11 +127,15 @@ export class CameraManager {
     } else if (blend >= 0.9999) {
       this.activeCam.projectionMatrix.copy(this.orthoCam.projectionMatrix);
     } else {
+      // Distance-normalized homogeneous matrix interpolation:
+      // Multiplying the orthographic matrix O by positive scalar `dist` represents
+      // the exact same projection while matching P's target-plane scale (so M[0], M[5]
+      // stay constant, determinant remains well-conditioned, and depth stays monotonic).
       const pe = this.perspCam.projectionMatrix.elements;
       const oe = this.orthoCam.projectionMatrix.elements;
       const ae = this.activeCam.projectionMatrix.elements;
       for (let i = 0; i < 16; i += 1) {
-        ae[i] = pe[i] * (1 - blend) + oe[i] * blend;
+        ae[i] = pe[i] * (1 - blend) + (oe[i] * dist) * blend;
       }
     }
     this.activeCam.projectionMatrixInverse.copy(this.activeCam.projectionMatrix).invert();

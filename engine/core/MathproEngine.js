@@ -45,6 +45,7 @@ export class MathproEngine {
     this.webglLayerEl = null;
     this.vignetteEl = null;
     this.overlayLayerEl = null;
+    this.transitionCurtainEl = null;
     this.sceneManager = null;
     this.config = null;
     this.initialized = false;
@@ -61,6 +62,10 @@ export class MathproEngine {
     this.disposed = false;
 
     this.scene = new THREE.Scene();
+    this.timelineManager.configure({
+      duration: this.config?.video?.duration || 10,
+      fps: this.config?.video?.fps || 30
+    });
     this._setupLayers();
     this._setupRenderer();
     this._setupLighting();
@@ -68,6 +73,7 @@ export class MathproEngine {
     this.sceneManager = new SceneManager({
       rootScene: this.scene,
       overlayRoot: this.overlayLayerEl,
+      transitionCurtain: this.transitionCurtainEl,
       componentRegistry: this.componentRegistry,
       animationManager: this.animationManager,
       cameraManager: this.cameraManager,
@@ -108,6 +114,14 @@ export class MathproEngine {
 
     this.overlayLayerEl = this.documentRef.createElement('div');
     this.overlayLayerEl.className = 'mp-overlay-layer';
+
+    // Keep curtain inside overlayLayerEl so stageEl keeps its 3-layer structure
+    // (webgl, vignette, overlay) while curtain sits above scene overlays (z-index: 10).
+    this.transitionCurtainEl = this.documentRef.createElement('div');
+    this.transitionCurtainEl.className = 'mp-transition-curtain';
+    this.transitionCurtainEl.style.zIndex = '10';
+    this.transitionCurtainEl.style.opacity = '0';
+    this.overlayLayerEl.appendChild(this.transitionCurtainEl);
 
     this.stageEl.appendChild(this.webglLayerEl);
     this.stageEl.appendChild(this.vignetteEl);
@@ -247,6 +261,9 @@ export class MathproEngine {
         ? await this.configurationManager.loadFromUrl(configOrUrl)
         : this.configurationManager.load(configOrUrl);
 
+    this.timelineManager.pause();
+    this.sceneManager.dispose();
+
     this.config = loaded;
     this.themeManager.applyConfig(loaded.theme);
     this.assetManager.registerDeclarations(loaded.assets);
@@ -261,13 +278,18 @@ export class MathproEngine {
     });
 
     this.cameraManager.reset();
-    this.sceneManager.buildScenes(loaded, timeline, {
-      engine: this,
-      duration: loaded.video.duration,
-      fps: loaded.video.fps,
-      width: this.width,
-      height: this.height
-    });
+    try {
+      this.sceneManager.buildScenes(loaded, timeline, {
+        engine: this,
+        duration: loaded.video.duration,
+        fps: loaded.video.fps,
+        width: this.width,
+        height: this.height
+      });
+    } catch (err) {
+      this.sceneManager.dispose();
+      throw err;
+    }
 
     this.timelineManager.finalize();
     return this;
@@ -388,6 +410,9 @@ export class MathproEngine {
     this.webglLayerEl = null;
     this.vignetteEl = null;
     this.overlayLayerEl = null;
+    this.transitionCurtainEl = null;
+    this.scene = null;
+    this.lights = {};
     this.initialized = false;
   }
 }

@@ -63,6 +63,12 @@ export class TypographyOverlay extends BaseComponent {
     return this;
   }
 
+  applyTheme(_theme, themeManager) {
+    if (this.element && this.props.accentColor) {
+      this.element.style.borderColor = themeManager.resolveColor(this.props.accentColor);
+    }
+  }
+
   update() {
     this.applyTransformToElement(this._baseTransform);
   }

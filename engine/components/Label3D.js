@@ -109,14 +109,13 @@ export class Label3D extends BaseComponent {
     }
 
     const { x, y, visible } = this.lastScreenPos;
-    const opacity = visible ? Math.max(0, Math.min(1, this.state.opacity)) : 0;
-    this.element.style.opacity = String(opacity);
-    this.element.style.visibility = this.state.visible && visible && opacity > 0.001 ? 'visible' : 'hidden';
-    this.element.style.left = `${x.toFixed(1)}px`;
-    this.element.style.top = `${y.toFixed(1)}px`;
+    const screenOffset = Array.isArray(this.props.offset) ? this.props.offset : [0, 0];
+    this.element.style.left = `${(x + (screenOffset[0] || 0)).toFixed(1)}px`;
+    this.element.style.top = `${(y + (screenOffset[1] || 0)).toFixed(1)}px`;
     this.applyTransformToElement('translate(-50%, -50%)');
-    // Preserve computed left/top & projected visibility
-    this.element.style.opacity = String(opacity);
-    this.element.style.visibility = this.state.visible && visible && opacity > 0.001 ? 'visible' : 'hidden';
+    if (!visible) {
+      this.element.style.opacity = '0';
+      this.element.style.visibility = 'hidden';
+    }
   }
 }

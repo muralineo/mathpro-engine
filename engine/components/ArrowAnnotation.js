@@ -22,6 +22,20 @@ export class ArrowAnnotation extends BaseComponent {
         ArrowAnnotation.componentType
       );
     }
+    if (props.headLength !== undefined && (!Number.isFinite(props.headLength) || props.headLength <= 0)) {
+      throw new ComponentConfigError(
+        `ArrowAnnotation '${config?.id}' props.headLength must be a positive number.`,
+        config?.id,
+        ArrowAnnotation.componentType
+      );
+    }
+    if (props.headRadius !== undefined && (!Number.isFinite(props.headRadius) || props.headRadius <= 0)) {
+      throw new ComponentConfigError(
+        `ArrowAnnotation '${config?.id}' props.headRadius must be a positive number.`,
+        config?.id,
+        ArrowAnnotation.componentType
+      );
+    }
   }
 
   create(context = this.context) {
@@ -42,7 +56,12 @@ export class ArrowAnnotation extends BaseComponent {
       points = curve.getPoints(48);
       tangent = curve.getTangent(1).normalize();
     } else {
-      points = [from.clone(), to.clone()];
+      // Subdivide straight arrows so draw_edges animates smoothly instead of snapping
+      const segments = 32;
+      points = [];
+      for (let i = 0; i <= segments; i += 1) {
+        points.push(from.clone().lerp(to, i / segments));
+      }
       tangent = new THREE.Vector3().subVectors(to, from);
       if (tangent.lengthSq() > 1e-8) tangent.normalize();
       else tangent.set(0, 1, 0);

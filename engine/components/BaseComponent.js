@@ -18,6 +18,10 @@ export class ComponentConfigError extends Error {
   }
 }
 
+function isSharedResource(resource) {
+  return Boolean(resource && typeof resource === 'object' && resource.userData?.shared === true);
+}
+
 export function disposeObject3D(root) {
   if (!root || typeof root.traverse !== 'function') return;
   const geometries = new Set();
@@ -25,16 +29,18 @@ export function disposeObject3D(root) {
   const textures = new Set();
 
   root.traverse((node) => {
-    if (node.geometry && typeof node.geometry.dispose === 'function') {
+    if (node.geometry && typeof node.geometry.dispose === 'function' && !isSharedResource(node.geometry)) {
       geometries.add(node.geometry);
     }
     if (node.material) {
       const matList = Array.isArray(node.material) ? node.material : [node.material];
       for (const mat of matList) {
         if (!mat) continue;
-        materials.add(mat);
+        if (!isSharedResource(mat)) {
+          materials.add(mat);
+        }
         for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap']) {
-          if (mat[key] && typeof mat[key].dispose === 'function') {
+          if (mat[key] && typeof mat[key].dispose === 'function' && !isSharedResource(mat[key])) {
             textures.add(mat[key]);
           }
         }
@@ -169,6 +175,14 @@ export class BaseComponent {
 
   applyTheme(/* theme, themeManager */) {
     // Optional hook for live theme switching
+  }
+
+  getStateSnapshot() {
+    const clean = {};
+    for (const [k, v] of Object.entries(this.state)) {
+      if (!k.startsWith('_')) clean[k] = v;
+    }
+    return clean;
   }
 
   dispose() {

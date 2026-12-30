@@ -9,6 +9,7 @@ export class SceneManager {
   constructor({
     rootScene,
     overlayRoot,
+    transitionCurtain = null,
     componentRegistry,
     animationManager,
     cameraManager,
@@ -18,6 +19,7 @@ export class SceneManager {
   }) {
     this.rootScene = rootScene;
     this.overlayRoot = overlayRoot;
+    this.transitionCurtain = transitionCurtain;
     this.componentRegistry = componentRegistry;
     this.animationManager = animationManager;
     this.cameraManager = cameraManager;
@@ -124,9 +126,11 @@ export class SceneManager {
         return s;
       }
     }
-    // Clamp to first or last scene at boundaries
-    if (time < this.scenes[0].start) return this.scenes[0];
-    return this.scenes[this.scenes.length - 1];
+    const last = this.scenes[this.scenes.length - 1];
+    if (Math.abs(time - last.end) <= 1e-6) {
+      return last;
+    }
+    return null;
   }
 
   getScene(id) {
@@ -156,6 +160,21 @@ export class SceneManager {
       return { type: 'wipe', progress: p, overlayOpacity: 1, clipPath: `inset(0 ${rightInset}% 0 0)` };
     }
     return { type: trans.type, progress: 1, overlayOpacity: 1, clipPath: '' };
+  }
+
+  _applyCurtain(transitionState) {
+    if (!this.transitionCurtain) return;
+    if (transitionState.type === 'fade' && transitionState.progress < 1) {
+      this.transitionCurtain.style.opacity = String(1 - transitionState.progress);
+      this.transitionCurtain.style.clipPath = '';
+    } else if (transitionState.type === 'wipe' && transitionState.progress < 1) {
+      const leftInset = (transitionState.progress * 100).toFixed(2);
+      this.transitionCurtain.style.opacity = '1';
+      this.transitionCurtain.style.clipPath = `inset(0 0 0 ${leftInset}%)`;
+    } else {
+      this.transitionCurtain.style.opacity = '0';
+      this.transitionCurtain.style.clipPath = '';
+    }
   }
 
   syncAtTime(time, engineContext = {}) {
@@ -201,6 +220,7 @@ export class SceneManager {
       }
     }
 
+    this._applyCurtain(transitionState);
     return { activeScene: active, transition: transitionState };
   }
 
@@ -221,7 +241,7 @@ export class SceneManager {
       components: scene.components.map((c) => ({
         id: c.id,
         type: c.type,
-        state: { ...c.state }
+        state: typeof c.getStateSnapshot === 'function' ? c.getStateSnapshot() : { ...c.state }
       }))
     }));
   }

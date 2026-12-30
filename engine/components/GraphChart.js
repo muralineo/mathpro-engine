@@ -44,6 +44,34 @@ export class GraphChart extends BaseComponent {
         GraphChart.componentType
       );
     }
+    if (props.width !== undefined && (!Number.isFinite(props.width) || props.width <= 0)) {
+      throw new ComponentConfigError(
+        `GraphChart '${config?.id}' props.width must be a positive number.`,
+        config?.id,
+        GraphChart.componentType
+      );
+    }
+    if (props.height !== undefined && (!Number.isFinite(props.height) || props.height <= 0)) {
+      throw new ComponentConfigError(
+        `GraphChart '${config?.id}' props.height must be a positive number.`,
+        config?.id,
+        GraphChart.componentType
+      );
+    }
+    if (
+      props.xRange !== undefined &&
+      (!Array.isArray(props.xRange) ||
+        props.xRange.length !== 2 ||
+        !Number.isFinite(props.xRange[0]) ||
+        !Number.isFinite(props.xRange[1]) ||
+        props.xRange[0] >= props.xRange[1])
+    ) {
+      throw new ComponentConfigError(
+        `GraphChart '${config?.id}' props.xRange must be [min, max] with min < max.`,
+        config?.id,
+        GraphChart.componentType
+      );
+    }
     if (kind === 'bar' && (!Array.isArray(props.values) || props.values.length === 0)) {
       throw new ComponentConfigError(
         `GraphChart '${config?.id}' bar chart requires a non-empty props.values array.`,
@@ -75,6 +103,7 @@ export class GraphChart extends BaseComponent {
     this.linesToReveal = [];
     this.bars = [];
     this.seriesMaterials = [];
+    this._seriesColorKeys = [];
 
     // Subtle background grid
     const gridVerts = [];
@@ -146,6 +175,7 @@ export class GraphChart extends BaseComponent {
         group.add(line);
         this.linesToReveal.push(line);
         this.seriesMaterials.push(curveMat);
+        this._seriesColorKeys.push(s.color || 'cyan');
       }
     } else if (kind === 'bar') {
       const values = this.props.values;
@@ -169,6 +199,7 @@ export class GraphChart extends BaseComponent {
         group.add(mesh);
         this.bars.push({ mesh, targetH: barH, baseY: -halfH });
         this.seriesMaterials.push(mat);
+        this._seriesColorKeys.push(this.props.color || 'green');
       });
     } else if (kind === 'scatter') {
       const scatterColor = theme ? theme.resolveColor(this.props.color || 'orange') : '#FB923C';
@@ -181,6 +212,7 @@ export class GraphChart extends BaseComponent {
         opacity: 1
       });
       this.seriesMaterials.push(mat);
+      this._seriesColorKeys.push(this.props.color || 'orange');
       for (const [px, py] of this.props.points) {
         const dot = new THREE.Mesh(geo, mat);
         dot.position.set(px, py, 0.08);
@@ -191,6 +223,20 @@ export class GraphChart extends BaseComponent {
     this.object3D = group;
     this.update(context);
     return this;
+  }
+
+  applyTheme(_theme, themeManager) {
+    if (this.gridMat) {
+      this.gridMat.color.set(themeManager.resolveColor(this.props.gridColor || 'gridMinor'));
+    }
+    if (this.axisMat) {
+      this.axisMat.color.set(themeManager.resolveColor(this.props.axisColor || 'textMuted'));
+    }
+    this.seriesMaterials.forEach((mat, idx) => {
+      const hex = themeManager.resolveColor(this._seriesColorKeys[idx] || 'cyan');
+      mat.color.set(hex);
+      if (mat.emissive) mat.emissive.set(hex);
+    });
   }
 
   update() {

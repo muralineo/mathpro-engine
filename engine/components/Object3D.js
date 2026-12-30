@@ -33,6 +33,15 @@ export class Object3D extends BaseComponent {
         Object3D.componentType
       );
     }
+    for (const key of ['size', 'divisions', 'count', 'length']) {
+      if (props[key] !== undefined && (!Number.isFinite(props[key]) || props[key] <= 0)) {
+        throw new ComponentConfigError(
+          `Object3D '${config?.id}' props.${key} must be a positive number.`,
+          config?.id,
+          Object3D.componentType
+        );
+      }
+    }
   }
 
   create(context = this.context) {
@@ -48,6 +57,7 @@ export class Object3D extends BaseComponent {
     this.floorMat = null;
     this.pointsMat = null;
     this.gridHelper = null;
+    this.axesHelper = null;
 
     if (prim === 'radial_shader_grid') {
       const majorHex = theme ? theme.resolveColor(this.props.majorColor || 'gridMajor') : '#38BDF8';
@@ -129,8 +139,17 @@ export class Object3D extends BaseComponent {
       group.add(this.gridHelper);
     } else if (prim === 'axes') {
       const len = this.props.length ?? 4;
-      const axes = new THREE.AxesHelper(len);
-      group.add(axes);
+      this.axesHelper = new THREE.AxesHelper(len);
+      if (this.axesHelper.material) {
+        const mats = Array.isArray(this.axesHelper.material)
+          ? this.axesHelper.material
+          : [this.axesHelper.material];
+        mats.forEach((m) => {
+          m.transparent = true;
+          m.opacity = this.state.opacity;
+        });
+      }
+      group.add(this.axesHelper);
     } else if (prim === 'floor') {
       const floorHex = theme ? theme.resolveColor(this.props.color || 'floor') : '#061022';
       this.floorMat = new THREE.MeshStandardMaterial({
@@ -187,6 +206,27 @@ export class Object3D extends BaseComponent {
     if (this.pointsMat) {
       this.pointsMat.color.set(themeManager.resolveColor(this.props.color || 'cyan'));
     }
+    if (this.gridHelper) {
+      const majorCol = new THREE.Color(themeManager.resolveColor(this.props.majorColor || 'gridMajor'));
+      const minorCol = new THREE.Color(themeManager.resolveColor(this.props.minorColor || 'gridMinor'));
+      const colorAttr = this.gridHelper.geometry?.getAttribute?.('color');
+      if (colorAttr) {
+        const divisions = this.props.divisions ?? 20;
+        const centerLineIdx = divisions / 2;
+        let v = 0;
+        for (let i = 0; i <= divisions; i += 1) {
+          const c = i === centerLineIdx ? majorCol : minorCol;
+          // 4 vertices per grid step (2 per X line + 2 per Z line)
+          for (let k = 0; k < 4; k += 1) {
+            if (v < colorAttr.count) {
+              colorAttr.setXYZ(v, c.r, c.g, c.b);
+              v += 1;
+            }
+          }
+        }
+        colorAttr.needsUpdate = true;
+      }
+    }
   }
 
   update() {
@@ -197,6 +237,22 @@ export class Object3D extends BaseComponent {
     if (this.gridUniforms) {
       this.gridUniforms.uOpacity.value = o;
       this.gridUniforms.uRevealRadius.value = (this.props.size ?? 40) * 0.52 * reveal;
+    }
+    if (this.gridHelper?.material) {
+      const mats = Array.isArray(this.gridHelper.material)
+        ? this.gridHelper.material
+        : [this.gridHelper.material];
+      mats.forEach((m) => {
+        m.opacity = 0.6 * o * reveal;
+      });
+    }
+    if (this.axesHelper?.material) {
+      const mats = Array.isArray(this.axesHelper.material)
+        ? this.axesHelper.material
+        : [this.axesHelper.material];
+      mats.forEach((m) => {
+        m.opacity = o * reveal;
+      });
     }
     if (this.floorMat) {
       this.floorMat.opacity = o;

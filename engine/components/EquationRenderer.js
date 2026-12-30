@@ -21,9 +21,9 @@ export function formatMathExpression(raw) {
   let html = safe.replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, (_m, num, den) => {
     return `<span class="mp-frac"><span class="mp-frac-num">${num}</span><span class="mp-frac-den">${den}</span></span>`;
   });
-  // Replace superscripts ^{...} and ^x
+  // Replace superscripts ^{...} and ^x (do not consume trailing + / - operators like x^2+1)
   html = html.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>');
-  html = html.replace(/\^([a-zA-Z0-9+\-]+)/g, '<sup>$1</sup>');
+  html = html.replace(/\^([a-zA-Z0-9]+)/g, '<sup>$1</sup>');
   // Replace subscripts _{...} and _x
   html = html.replace(/_\{([^}]+)\}/g, '<sub>$1</sub>');
   html = html.replace(/_([a-zA-Z0-9]+)/g, '<sub>$1</sub>');
@@ -75,6 +75,7 @@ export class EquationRenderer extends BaseComponent {
     const main = doc.createElement('div');
     main.className = 'mp-equation-main';
     main.innerHTML = formatMathExpression(expr);
+    this._mainEl = main;
     if (this.props.color && context.themeManager) {
       main.style.color = context.themeManager.resolveColor(this.props.color);
     }
@@ -106,6 +107,12 @@ export class EquationRenderer extends BaseComponent {
     this.element = root;
     this.update(context);
     return this;
+  }
+
+  applyTheme(_theme, themeManager) {
+    if (this._mainEl && this.props.color) {
+      this._mainEl.style.color = themeManager.resolveColor(this.props.color);
+    }
   }
 
   update() {

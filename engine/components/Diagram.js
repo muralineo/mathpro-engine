@@ -95,7 +95,8 @@ export class Diagram extends BaseComponent {
     });
 
     const defs = createSvgEl(doc, 'defs');
-    const markerId = `mp-arrow-${this.id}`;
+    const scenePrefix = context.scene?.id ? `${context.scene.id}-` : '';
+    const markerId = `mp-arrow-${scenePrefix}${this.id}`;
     const marker = createSvgEl(doc, 'marker', {
       id: markerId,
       markerWidth: 10,
@@ -236,11 +237,14 @@ export class Diagram extends BaseComponent {
     group.name = `component:${this.id}`;
     this.nodeMeshes = [];
     this.edgeLines3D = [];
+    this._node3DColorKeys = [];
+    this._edge3DColorKeys = [];
 
     const nodesById = new Map();
     for (const node of this.props.nodes) {
       nodesById.set(node.id, node);
-      const colorHex = theme ? theme.resolveColor(node.color || 'cyan') : '#38BDF8';
+      const colorKey = node.color || 'cyan';
+      const colorHex = theme ? theme.resolveColor(colorKey) : '#38BDF8';
       const geo = new THREE.BoxGeometry(node.width ?? 1.4, node.height ?? 0.9, node.depth ?? 0.3);
       const mat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(colorHex),
@@ -254,6 +258,7 @@ export class Diagram extends BaseComponent {
       mesh.position.set(node.x ?? 0, node.y ?? 0, node.z ?? 0);
       group.add(mesh);
       this.nodeMeshes.push(mesh);
+      this._node3DColorKeys.push(colorKey);
     }
 
     for (const edge of this.props.edges || []) {
@@ -263,18 +268,30 @@ export class Diagram extends BaseComponent {
         new THREE.Vector3(a.x ?? 0, a.y ?? 0, a.z ?? 0),
         new THREE.Vector3(b.x ?? 0, b.y ?? 0, b.z ?? 0)
       ]);
-      const eColor = theme ? theme.resolveColor(edge.color || 'textMuted') : '#94A3B8';
+      const eColorKey = edge.color || 'textMuted';
+      const eColor = theme ? theme.resolveColor(eColorKey) : '#94A3B8';
       const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(eColor), transparent: true, opacity: 0.9 });
       const line = new THREE.Line(geo, mat);
       group.add(line);
       this.edgeLines3D.push(line);
+      this._edge3DColorKeys.push(eColorKey);
     }
 
     this.object3D = group;
   }
 
   applyTheme(_theme, themeManager) {
-    if (this.mode === '3d') return;
+    if (this.mode === '3d') {
+      this.nodeMeshes?.forEach((m, idx) => {
+        const hex = themeManager.resolveColor(this._node3DColorKeys[idx] || 'cyan');
+        m.material.color.set(hex);
+        m.material.emissive.set(hex);
+      });
+      this.edgeLines3D?.forEach((l, idx) => {
+        l.material.color.set(themeManager.resolveColor(this._edge3DColorKeys[idx] || 'textMuted'));
+      });
+      return;
+    }
     if (this._arrowPolygon) {
       this._arrowPolygon.setAttribute('fill', themeManager.resolveColor(this.props.edgeColor || 'cyan'));
     }

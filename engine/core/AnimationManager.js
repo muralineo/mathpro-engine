@@ -137,9 +137,10 @@ export class AnimationManager {
         toVars.y = num(params.to[1], comp.state.y);
         toVars.z = num(params.to[2], comp.state.z);
       } else if (Array.isArray(params.delta)) {
-        toVars.x = comp.state.x + num(params.delta[0], 0);
-        toVars.y = comp.state.y + num(params.delta[1], 0);
-        toVars.z = comp.state.z + num(params.delta[2], 0);
+        const rel = (v) => (v >= 0 ? `+=${v}` : `-=${Math.abs(v)}`);
+        toVars.x = rel(num(params.delta[0], 0));
+        toVars.y = rel(num(params.delta[1], 0));
+        toVars.z = rel(num(params.delta[2], 0));
       } else {
         if (Number.isFinite(params.x)) toVars.x = params.x;
         if (Number.isFinite(params.y)) toVars.y = params.y;
@@ -168,9 +169,10 @@ export class AnimationManager {
         toVars.ry = num(params.to[1], 0) * factor;
         toVars.rz = num(params.to[2], 0) * factor;
       } else if (Array.isArray(params.delta)) {
-        toVars.rx = comp.state.rx + num(params.delta[0], 0) * factor;
-        toVars.ry = comp.state.ry + num(params.delta[1], 0) * factor;
-        toVars.rz = comp.state.rz + num(params.delta[2], 0) * factor;
+        const rel = (v) => (v >= 0 ? `+=${v}` : `-=${Math.abs(v)}`);
+        toVars.rx = rel(num(params.delta[0], 0) * factor);
+        toVars.ry = rel(num(params.delta[1], 0) * factor);
+        toVars.rz = rel(num(params.delta[2], 0) * factor);
       } else {
         if (Number.isFinite(params.rx)) toVars.rx = params.rx * factor;
         if (Number.isFinite(params.ry)) toVars.ry = params.ry * factor;
@@ -210,22 +212,21 @@ export class AnimationManager {
     this.register('radial_reveal', revealHandler);
 
     // Progressive step reveal (e.g., equations, diagrams, bullet lists)
+    // Only touches `stepProgress` by default so it composes cleanly with overlapping fades.
     this.register('reveal_steps', (tl, comp, spec, at) => {
       const dur = num(spec.duration, 2.0);
       const from = num(spec.params?.from, 0);
       const to = num(spec.params?.to, 1);
-      tl.fromTo(
-        comp.state,
-        { stepProgress: from, opacity: Math.max(comp.state.opacity, spec.params?.fromOpacity ?? 1) },
-        {
-          stepProgress: to,
-          opacity: 1,
-          duration: dur,
-          ease: spec.ease || 'none',
-          immediateRender: false
-        },
-        at
-      );
+      const fade = spec.params?.fade === true;
+      const fromVars = fade ? { stepProgress: from, opacity: num(spec.params?.fromOpacity, 0) } : { stepProgress: from };
+      const toVars = {
+        stepProgress: to,
+        ...(fade ? { opacity: num(spec.params?.toOpacity, 1) } : {}),
+        duration: dur,
+        ease: spec.ease || 'none',
+        immediateRender: false
+      };
+      tl.fromTo(comp.state, fromVars, toVars, at);
     });
 
     // Subtle emissive/highlight pulse
@@ -265,6 +266,12 @@ export class AnimationManager {
     const handler = this.handlers.get(type);
     if (!handler) {
       throw new Error(`Unknown animation type '${type}' for target '${animSpec?.target}'.`);
+    }
+    if (!Number.isFinite(absoluteStartTime) || absoluteStartTime < 0) {
+      throw new RangeError(`Invalid animation start time '${absoluteStartTime}' for '${animSpec?.target}'.`);
+    }
+    if (animSpec?.duration !== undefined && (!Number.isFinite(animSpec.duration) || animSpec.duration < 0)) {
+      throw new RangeError(`Invalid animation duration '${animSpec.duration}' for '${animSpec?.target}'.`);
     }
     handler(timeline, component, animSpec, absoluteStartTime);
   }

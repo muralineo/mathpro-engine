@@ -9,7 +9,9 @@ export class AssetManager {
   constructor() {
     this.declarations = new Map();
     this.cache = new Map();
+    this.inFlight = new Map();
     this.loaders = new Map();
+    this._generation = 0;
     this._registerDefaultLoaders();
   }
 
@@ -54,14 +56,31 @@ export class AssetManager {
   }
 
   registerDeclarations(assets = []) {
-    this.declarations.clear();
+    this._generation += 1;
+    const nextDecls = new Map();
     for (const asset of assets) {
       if (!asset?.id) throw new Error('Asset declaration must include an id.');
       if (!isSafeRelativePath(asset.path)) {
         throw new Error(`Unsafe asset path '${asset.path}' for asset '${asset.id}'.`);
       }
-      this.declarations.set(asset.id, { ...asset });
+      nextDecls.set(asset.id, { ...asset });
     }
+
+    // Evict and dispose cached resources that were removed or changed path/type
+    for (const [id, resource] of Array.from(this.cache.entries())) {
+      const prev = this.declarations.get(id);
+      const next = nextDecls.get(id);
+      const unchanged = next && prev && prev.path === next.path && prev.type === next.type;
+      if (!unchanged) {
+        if (resource && typeof resource.dispose === 'function') {
+          resource.dispose();
+        }
+        this.cache.delete(id);
+      }
+    }
+
+    this.inFlight.clear();
+    this.declarations = nextDecls;
   }
 
   has(id) {
@@ -80,6 +99,9 @@ export class AssetManager {
     if (this.cache.has(id)) {
       return this.cache.get(id);
     }
+    if (this.inFlight.has(id)) {
+      return this.inFlight.get(id);
+    }
     const decl = this.declarations.get(id);
     if (!decl) {
       throw new Error(`Unknown asset id '${id}'.`);
@@ -89,9 +111,29 @@ export class AssetManager {
       throw new Error(`No loader registered for asset type '${decl.type}'.`);
     }
     const prefix = baseUrl ? baseUrl.replace(/\/+$/, '') + '/' : '';
-    const resource = await loader(`${prefix}${decl.path}`, decl);
-    this.cache.set(id, resource);
-    return resource;
+    const gen = this._generation;
+
+    const promise = (async () => {
+      const resource = await loader(`${prefix}${decl.path}`, decl);
+      if (gen !== this._generation) {
+        if (resource && typeof resource.dispose === 'function') {
+          resource.dispose();
+        }
+        throw new Error(`Asset load for '${id}' was cancelled due to reload or disposal.`);
+      }
+      if (resource && typeof resource === 'object' && 'userData' in resource) {
+        resource.userData = { ...(resource.userData || {}), shared: true, managedBy: 'AssetManager' };
+      }
+      this.cache.set(id, resource);
+      return resource;
+    })().finally(() => {
+      if (gen === this._generation) {
+        this.inFlight.delete(id);
+      }
+    });
+
+    this.inFlight.set(id, promise);
+    return promise;
   }
 
   async preloadAll(baseUrl = '') {
@@ -109,6 +151,8 @@ export class AssetManager {
   }
 
   dispose() {
+    this._generation += 1;
+    this.inFlight.clear();
     for (const resource of this.cache.values()) {
       if (resource && typeof resource.dispose === 'function') {
         resource.dispose();

@@ -34,20 +34,38 @@ export class GeometricShape extends BaseComponent {
       );
     }
     if (shape === 'polygon' || shape === 'prism') {
-      if (props.vertices !== undefined && (!Array.isArray(props.vertices) || props.vertices.length < 3)) {
+      if (props.vertices !== undefined) {
+        const validVerts =
+          Array.isArray(props.vertices) &&
+          props.vertices.length >= 3 &&
+          props.vertices.every((v) => Array.isArray(v) && v.length >= 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]));
+        if (!validVerts) {
+          throw new ComponentConfigError(
+            `GeometricShape '${config?.id}' requires at least 3 valid [x, y] vertices for '${shape}'.`,
+            config?.id,
+            GeometricShape.componentType
+          );
+        }
+      }
+    }
+    if (shape === 'line_segment') {
+      const isVec3 = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+      if ((props.from !== undefined && !isVec3(props.from)) || (props.to !== undefined && !isVec3(props.to))) {
         throw new ComponentConfigError(
-          `GeometricShape '${config?.id}' requires at least 3 vertices for '${shape}'.`,
+          `GeometricShape '${config?.id}' line_segment requires numeric [x, y, z] from/to arrays.`,
           config?.id,
           GeometricShape.componentType
         );
       }
     }
-    if (props.size !== undefined && (!Number.isFinite(props.size) || props.size <= 0)) {
-      throw new ComponentConfigError(
-        `GeometricShape '${config?.id}' props.size must be a positive number.`,
-        config?.id,
-        GeometricShape.componentType
-      );
+    for (const key of ['size', 'width', 'height', 'depth', 'radius', 'radiusTop', 'radiusBottom', 'tube', 'segments']) {
+      if (props[key] !== undefined && (!Number.isFinite(props[key]) || props[key] <= 0)) {
+        throw new ComponentConfigError(
+          `GeometricShape '${config?.id}' props.${key} must be a positive number.`,
+          config?.id,
+          GeometricShape.componentType
+        );
+      }
     }
   }
 
@@ -103,12 +121,13 @@ export class GeometricShape extends BaseComponent {
         return geo;
       }
       case 'line_segment': {
-        const from = p.from || [0, 0, 0];
-        const to = p.to || [size, 0, 0];
-        return new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(from[0], from[1], from[2]),
-          new THREE.Vector3(to[0], to[1], to[2])
-        ]);
+        const from = new THREE.Vector3(...(p.from || [0, 0, 0]));
+        const to = new THREE.Vector3(...(p.to || [size, 0, 0]));
+        const pts = [];
+        for (let i = 0; i <= 32; i += 1) {
+          pts.push(from.clone().lerp(to, i / 32));
+        }
+        return new THREE.BufferGeometry().setFromPoints(pts);
       }
       default:
         return new THREE.BoxGeometry(size, size, size);
@@ -197,8 +216,10 @@ export class GeometricShape extends BaseComponent {
     if (this.material && this.mesh) {
       // Fade fill in gently as edges draw if drawProgress is animating
       const fillFactor = draw < 0.99 ? Math.max(0, (draw - 0.15) / 0.85) : 1;
-      this.material.opacity = this.baseFillOpacity * o * fillFactor * reveal;
+      const fillOpacity = this.baseFillOpacity * o * fillFactor * reveal;
+      this.material.opacity = fillOpacity;
       this.material.emissiveIntensity = this.baseEmissiveIntensity + this.state.emissiveBoost * 0.9;
+      this.mesh.visible = this.state.visible && fillOpacity > 0.001;
     }
     if (this.edgeLines && this.edgeMaterial) {
       this.edgeMaterial.opacity = o * reveal;
