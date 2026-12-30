@@ -1,0 +1,646 @@
+"""Unit tests for Stage 4.1 deterministic frame rendering pipeline (no Chrome required)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from unittest import mock
+
+from PIL import Image
+
+from pipeline.config_loader import ENGINE_ROOT
+from pipeline.render import main as render_cli_main
+from pipeline.renderer.browser import (
+    BrowserNavigationError,
+    BrowserSession,
+    BrowserStartupError,
+    FrameCaptureError,
+    FrameRenderError,
+    SceneReadinessError,
+)
+from pipeline.renderer.frame_renderer import (
+    RenderConfigError,
+    render_lesson,
+    resolve_player_html,
+    write_manifest_atomic,
+)
+from pipeline.renderer.frame_scheduler import (
+    build_frame_schedule,
+    frame_filename,
+    normalize_capture_format,
+    partition_frame_ranges,
+    validate_frame_ranges,
+)
+from pipeline.renderer.frame_validator import validate_rendered_frames
+from pipeline.renderer.models import FrameRange, WorkerResult, WorkerTask
+from pipeline.renderer.render_worker import run_render_worker
+from pipeline.renderer.server import LocalAssetServer
+
+
+def _make_image_bytes(
+    width: int = 64,
+    height: int = 36,
+    color: tuple[int, int, int] = (12, 34, 56),
+    fmt: str = "JPEG",
+) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _create_minimal_lesson(root: Path, *, lesson_id: str = "test-lesson", duration: float = 0.5, fps: int = 10) -> Path:
+    lesson_dir = root / lesson_id
+    lesson_dir.mkdir(parents=True, exist_ok=True)
+    (lesson_dir / "scene.js").write_text("export function build() {}\n", encoding="utf-8", newline="\n")
+    (lesson_dir / "index.html").write_text("<!doctype html><html><body></body></html>\n", encoding="utf-8", newline="\n")
+    config = {
+        "schemaVersion": "1.0",
+        "id": lesson_id,
+        "title": "Test Lesson",
+        "subject": "mathematics",
+        "video": {"width": 320, "height": 180, "fps": fps, "duration": duration},
+        "sceneEntry": "scene.js",
+        "scenes": [
+            {
+                "id": "s1",
+                "title": "Scene 1",
+                "start": 0.0,
+                "duration": duration,
+                "components": [],
+                "animations": [],
+            }
+        ],
+    }
+    config_path = lesson_dir / "lesson.config.json"
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8", newline="\n")
+    return config_path
+
+
+class FakeDriver:
+    """Minimal mock Selenium WebDriver supporting readiness, async render, CDP, and logs."""
+
+    def __init__(
+        self,
+        *,
+        readiness_sequence: Optional[List[Dict[str, Any]]] = None,
+        render_responses: Optional[List[Dict[str, Any]]] = None,
+        render_exc: Optional[Exception] = None,
+        navigate_url_override: Optional[str] = None,
+        navigate_exc: Optional[Exception] = None,
+        capture_bytes: Optional[bytes] = None,
+        capture_empty: bool = False,
+        console_logs: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        self.readiness_sequence = list(
+            readiness_sequence
+            if readiness_sequence is not None
+            else [
+                {
+                    "readyState": "complete",
+                    "sceneReady": True,
+                    "hasRenderAtTime": True,
+                    "sceneError": None,
+                    "sceneErrors": [],
+                    "currentUrl": "http://127.0.0.1/index.html?render=1",
+                }
+            ]
+        )
+        self._readiness_calls = 0
+        self.render_responses = list(render_responses or [])
+        self.render_exc = render_exc
+        self.navigate_url_override = navigate_url_override
+        self.navigate_exc = navigate_exc
+        self.capture_bytes = capture_bytes if capture_bytes is not None else _make_image_bytes()
+        self.capture_empty = capture_empty
+        self.console_logs = list(console_logs or [])
+
+        self.current_url = ""
+        self.navigated_urls: List[str] = []
+        self.rendered_timestamps: List[float] = []
+        self.cdp_commands: List[tuple[str, Dict[str, Any]]] = []
+        self.quit_called = 0
+
+    def set_script_timeout(self, timeout: float) -> None:
+        pass
+
+    def set_page_load_timeout(self, timeout: float) -> None:
+        pass
+
+    def get(self, url: str) -> None:
+        self.navigated_urls.append(url)
+        if self.navigate_exc is not None:
+            raise self.navigate_exc
+        self.current_url = self.navigate_url_override if self.navigate_url_override is not None else url
+
+    def execute_script(self, script: str, *args):
+        if "__SCENE_ERRORS__" in script and "readyState" not in script:
+            return []
+        if self._readiness_calls < len(self.readiness_sequence):
+            result = self.readiness_sequence[self._readiness_calls]
+            self._readiness_calls += 1
+            return result
+        return self.readiness_sequence[-1]
+
+    def execute_async_script(self, script: str, *args):
+        ts = float(args[0])
+        self.rendered_timestamps.append(ts)
+        if self.render_exc is not None:
+            raise self.render_exc
+        if self.render_responses:
+            return self.render_responses.pop(0)
+        return {"ok": True, "result": {"time": ts}}
+
+    def execute_cdp_cmd(self, cmd: str, params: Dict[str, Any]):
+        self.cdp_commands.append((cmd, params))
+        if cmd == "Page.captureScreenshot":
+            if self.capture_empty:
+                return {"data": ""}
+            return {"data": base64.b64encode(self.capture_bytes).decode("ascii")}
+        return {}
+
+    def get_log(self, log_type: str):
+        return list(self.console_logs)
+
+    def quit(self) -> None:
+        self.quit_called += 1
+
+
+class TestFrameScheduler(unittest.TestCase):
+    def test_schedule_24fps(self) -> None:
+        sched = build_frame_schedule(5.0, 24)
+        self.assertEqual(sched.total_frames, 120)
+        self.assertAlmostEqual(sched.timestamp_for(0), 0.0)
+        self.assertAlmostEqual(sched.timestamp_for(119), 119.0 / 24.0)
+        self.assertLess(sched.last_frame_time, sched.duration)
+        with self.assertRaises(ValueError):
+            sched.timestamp_for(120)
+
+    def test_schedule_30fps(self) -> None:
+        sched = build_frame_schedule(55.0, 30)
+        self.assertEqual(sched.total_frames, 1650)
+        self.assertAlmostEqual(sched.frame_interval, 1.0 / 30.0)
+        self.assertAlmostEqual(sched.timestamp_for(0), 0.0)
+        self.assertAlmostEqual(sched.timestamp_for(1649), 1649.0 / 30.0)
+        self.assertLess(sched.last_frame_time, 55.0)
+
+    def test_schedule_non_integer_product(self) -> None:
+        sched = build_frame_schedule(1.33, 30)
+        # round(1.33 * 30) = round(39.9) = 40
+        self.assertEqual(sched.total_frames, 40)
+        self.assertAlmostEqual(sched.timestamp_for(0), 0.0)
+        self.assertAlmostEqual(sched.timestamp_for(39), 39.0 / 30.0)
+        self.assertLess(sched.last_frame_time, 1.33)
+
+        sched2 = build_frame_schedule(1.01, 24)
+        # round(1.01 * 24) = round(24.24) = 24
+        self.assertEqual(sched2.total_frames, 24)
+        self.assertAlmostEqual(sched2.timestamp_for(23), 23.0 / 24.0)
+
+    def test_schedule_rejects_invalid_inputs(self) -> None:
+        for bad_dur, bad_fps in [
+            (0, 30),
+            (-1.5, 30),
+            (float("nan"), 30),
+            (float("inf"), 30),
+            (True, 30),
+            (5.0, 0),
+            (5.0, -24),
+            (5.0, 29.97),
+            (5.0, True),
+            (0.01, 1),  # round(0.01) == 0 frames
+        ]:
+            with self.assertRaises(ValueError):
+                build_frame_schedule(bad_dur, bad_fps)
+
+    def test_frame_filename_and_format_normalization(self) -> None:
+        self.assertEqual(normalize_capture_format("JPG"), "jpg")
+        self.assertEqual(normalize_capture_format("jpeg"), "jpg")
+        self.assertEqual(normalize_capture_format(".png"), "png")
+        self.assertEqual(frame_filename(0, "jpeg"), "frame_00000.jpg")
+        self.assertEqual(frame_filename(42, "png"), "frame_00042.png")
+        with self.assertRaises(ValueError):
+            normalize_capture_format("bmp")
+        with self.assertRaises(ValueError):
+            frame_filename(-1, "jpg")
+
+    def test_partition_frame_ranges_even_uneven_and_clamped(self) -> None:
+        even = partition_frame_ranges(12, 3)
+        self.assertEqual([(r.start_index, r.end_index) for r in even], [(0, 4), (4, 8), (8, 12)])
+
+        uneven = partition_frame_ranges(10, 3)
+        self.assertEqual([(r.start_index, r.end_index) for r in uneven], [(0, 4), (4, 7), (7, 10)])
+
+        clamped = partition_frame_ranges(2, 5)
+        self.assertEqual([(r.start_index, r.end_index) for r in clamped], [(0, 1), (1, 2)])
+
+        single = partition_frame_ranges(7, 1)
+        self.assertEqual([(r.start_index, r.end_index) for r in single], [(0, 7)])
+
+    def test_validate_frame_ranges_detects_gaps_overlaps_and_bounds(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([], 10)
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([FrameRange(0, 0, 4), FrameRange(1, 5, 10)], 10)
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([FrameRange(0, 0, 6), FrameRange(1, 5, 10)], 10)
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([FrameRange(0, 0, 9)], 10)
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([FrameRange(0, 0, 11)], 10)
+        with self.assertRaises(ValueError):
+            validate_frame_ranges([FrameRange(0, 5, 5)], 10)
+
+
+class TestBrowserSession(unittest.TestCase):
+    def test_readiness_immediate_and_delayed(self) -> None:
+        driver = FakeDriver(
+            readiness_sequence=[
+                {"readyState": "loading", "sceneReady": False, "hasRenderAtTime": False, "sceneError": None, "sceneErrors": []},
+                {"readyState": "complete", "sceneReady": False, "hasRenderAtTime": True, "sceneError": None, "sceneErrors": []},
+                {"readyState": "complete", "sceneReady": True, "hasRenderAtTime": True, "sceneError": None, "sceneErrors": []},
+            ]
+        )
+        with BrowserSession(64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver) as session:
+            session.navigate("http://127.0.0.1/index.html?render=1")
+            state = session.wait_for_ready()
+            self.assertTrue(state["sceneReady"])
+            self.assertTrue(state["hasRenderAtTime"])
+        self.assertEqual(driver.quit_called, 1)
+
+    def test_readiness_timeout_and_cleanup(self) -> None:
+        driver = FakeDriver(
+            readiness_sequence=[
+                {"readyState": "complete", "sceneReady": False, "hasRenderAtTime": False, "sceneError": None, "sceneErrors": []}
+            ],
+            console_logs=[{"level": "SEVERE", "message": "Module load error"}],
+        )
+        session = BrowserSession(64, 36, timeout_seconds=0.05, poll_interval=0.01, driver_factory=lambda *_: driver)
+        with session:
+            session.navigate("http://127.0.0.1/index.html?render=1")
+            with self.assertRaises(SceneReadinessError) as ctx:
+                session.wait_for_ready()
+            self.assertIn("Timed out", str(ctx.exception))
+            self.assertIn("Module load error", str(ctx.exception))
+        self.assertEqual(driver.quit_called, 1)
+
+    def test_readiness_fast_fails_on_scene_error(self) -> None:
+        driver = FakeDriver(
+            readiness_sequence=[
+                {
+                    "readyState": "complete",
+                    "sceneReady": False,
+                    "hasRenderAtTime": True,
+                    "sceneError": "SyntaxError: bad lesson",
+                    "sceneErrors": ["SyntaxError: bad lesson"],
+                }
+            ]
+        )
+        with BrowserSession(64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver) as session:
+            session.navigate("http://127.0.0.1/index.html?render=1")
+            with self.assertRaises(SceneReadinessError) as ctx:
+                session.wait_for_ready()
+            self.assertIn("SyntaxError: bad lesson", str(ctx.exception))
+        self.assertEqual(driver.quit_called, 1)
+
+    def test_navigation_render_and_capture_errors(self) -> None:
+        nav_driver = FakeDriver(navigate_url_override="chrome-error://chromewebdata/")
+        with BrowserSession(64, 36, driver_factory=lambda *_: nav_driver) as session:
+            with self.assertRaises(BrowserNavigationError):
+                session.navigate("http://127.0.0.1/missing.html")
+        self.assertEqual(nav_driver.quit_called, 1)
+
+        render_driver = FakeDriver(render_responses=[{"ok": False, "error": "boom"}])
+        with BrowserSession(64, 36, driver_factory=lambda *_: render_driver) as session:
+            with self.assertRaises(FrameRenderError) as ctx:
+                session.render_frame(1.0)
+            self.assertIn("boom", str(ctx.exception))
+        self.assertEqual(render_driver.quit_called, 1)
+
+        cap_driver = FakeDriver(capture_empty=True)
+        with BrowserSession(64, 36, driver_factory=lambda *_: cap_driver) as session:
+            with self.assertRaises(FrameCaptureError):
+                session.capture_viewport("jpg", 92)
+        self.assertEqual(cap_driver.quit_called, 1)
+
+    def test_startup_failure_raises_browser_startup_error(self) -> None:
+        def boom(*_args):
+            raise RuntimeError("chromedriver missing")
+
+        session = BrowserSession(64, 36, driver_factory=boom)
+        with self.assertRaises(BrowserStartupError):
+            session.start()
+
+    def test_capture_viewport_formats_and_device_metrics(self) -> None:
+        png_bytes = _make_image_bytes(64, 36, fmt="PNG")
+        driver = FakeDriver(capture_bytes=png_bytes)
+        with BrowserSession(64, 36, driver_factory=lambda *_: driver) as session:
+            out_png = session.capture_viewport("png")
+            out_jpg = session.capture_viewport("jpg", 88)
+        self.assertEqual(out_png, png_bytes)
+        self.assertEqual(out_jpg, png_bytes)
+        self.assertEqual(driver.cdp_commands[0][0], "Emulation.setDeviceMetricsOverride")
+        self.assertEqual(driver.cdp_commands[0][1]["deviceScaleFactor"], 1)
+        self.assertEqual(driver.cdp_commands[1], ("Page.captureScreenshot", {"format": "png", "fromSurface": True}))
+        self.assertEqual(driver.cdp_commands[2], ("Page.captureScreenshot", {"format": "jpeg", "fromSurface": True, "quality": 88}))
+
+
+class TestRenderWorkerAndValidation(unittest.TestCase):
+    def test_worker_single_navigation_and_full_range(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = FakeDriver(capture_bytes=_make_image_bytes(64, 36, fmt="JPEG"))
+            task = WorkerTask(
+                worker_id=0,
+                url="http://127.0.0.1/index.html?render=1",
+                frame_range=FrameRange(0, 2, 5),
+                fps=10,
+                width=64,
+                height=36,
+                frames_dir=root / "frames",
+                logs_dir=root / "logs",
+                capture_format="jpg",
+                quality=90,
+                timeout_seconds=5.0,
+            )
+            result = run_render_worker(
+                task,
+                session_factory=lambda _t: BrowserSession(
+                    64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver
+                ),
+            )
+            self.assertEqual(result.status, "succeeded")
+            self.assertEqual(result.rendered_count, 3)
+            self.assertEqual(driver.navigated_urls, [task.url])
+            self.assertEqual(driver.rendered_timestamps, [0.2, 0.3, 0.4])
+            self.assertEqual(driver.quit_called, 1)
+            self.assertTrue((root / "frames" / "frame_00002.jpg").is_file())
+            self.assertTrue((root / "frames" / "frame_00004.jpg").is_file())
+            self.assertTrue((root / "logs" / "worker_0.log").is_file())
+
+    def test_worker_failure_preserves_frames_and_closes_browser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = FakeDriver(
+                capture_bytes=_make_image_bytes(64, 36, fmt="JPEG"),
+                render_responses=[
+                    {"ok": True, "result": {"time": 0.0}},
+                    {"ok": False, "error": "WebGL context lost"},
+                ],
+            )
+            task = WorkerTask(
+                worker_id=1,
+                url="http://127.0.0.1/index.html?render=1",
+                frame_range=FrameRange(1, 0, 3),
+                fps=10,
+                width=64,
+                height=36,
+                frames_dir=root / "frames",
+                logs_dir=root / "logs",
+                capture_format="jpg",
+                quality=90,
+                timeout_seconds=5.0,
+            )
+            result = run_render_worker(
+                task,
+                session_factory=lambda _t: BrowserSession(
+                    64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver
+                ),
+            )
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.rendered_count, 1)
+            self.assertEqual(result.failed_frame_indices, [1])
+            self.assertIn("WebGL context lost", result.error or "")
+            self.assertEqual(driver.quit_called, 1)
+            self.assertTrue((root / "frames" / "frame_00000.jpg").is_file())
+            self.assertTrue((root / "logs" / "worker_1.log").is_file())
+
+    def test_frame_validator_accepts_identical_consecutive_frames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = Path(tmp) / "frames"
+            frames.mkdir()
+            identical = _make_image_bytes(64, 36, (10, 20, 30), fmt="JPEG")
+            for idx in range(4):
+                (frames / frame_filename(idx, "jpg")).write_bytes(identical)
+
+            res = validate_rendered_frames(frames, 4, 64, 36, "jpg")
+            self.assertTrue(res.valid)
+            self.assertEqual(res.valid_frames, 4)
+            self.assertEqual(res.errors, [])
+
+    def test_frame_validator_reports_missing_corrupt_dimension_and_unexpected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = Path(tmp) / "frames"
+            frames.mkdir()
+            # 0: valid
+            (frames / "frame_00000.jpg").write_bytes(_make_image_bytes(64, 36, fmt="JPEG"))
+            # 1: missing
+            # 2: 0-byte corrupt
+            (frames / "frame_00002.jpg").write_bytes(b"")
+            # 3: undecodable bytes
+            (frames / "frame_00003.jpg").write_bytes(b"not-a-jpeg")
+            # 4: wrong dimensions
+            (frames / "frame_00004.jpg").write_bytes(_make_image_bytes(32, 18, fmt="JPEG"))
+            # unexpected extra index
+            (frames / "frame_00005.jpg").write_bytes(_make_image_bytes(64, 36, fmt="JPEG"))
+
+            res = validate_rendered_frames(frames, 5, 64, 36, "jpg")
+            self.assertFalse(res.valid)
+            self.assertEqual(res.valid_frames, 1)
+            self.assertEqual(res.missing_indices, [1])
+            self.assertEqual(res.corrupt_indices, [2, 3])
+            self.assertEqual(res.dimension_mismatch_indices, [4])
+            self.assertEqual(res.unexpected_files, ["frame_00005.jpg"])
+
+
+class _DummyServer:
+    def __init__(self, root_dir: Path) -> None:
+        self.root_dir = root_dir
+        self.started = False
+        self.stopped = False
+
+    def start(self) -> "_DummyServer":
+        self.started = True
+        return self
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def url_for(self, file_path: Path, query: Optional[Dict[str, str]] = None) -> str:
+        return "http://127.0.0.1:0/index.html?render=1"
+
+
+class TestOrchestrationManifestAndCLI(unittest.TestCase):
+    def test_orchestrator_success_and_atomic_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, duration=0.4, fps=10)  # 4 frames
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="PNG")
+
+            def fake_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            manifest = render_lesson(
+                cfg,
+                output_dir=out_dir,
+                width=64,
+                height=36,
+                workers=2,
+                capture_format="png",
+                worker_runner=fake_worker,
+                server_factory=_DummyServer,
+            )
+            self.assertEqual(manifest.status, "succeeded")
+            self.assertEqual(manifest.rendered_frame_count, 4)
+            self.assertEqual(manifest.total_expected_frames, 4)
+            self.assertEqual(manifest.worker_count, 2)
+            self.assertEqual(manifest.failed_frame_indices, [])
+
+            manifest_path = out_dir / "test-lesson" / "render_manifest.json"
+            self.assertTrue(manifest_path.is_file())
+            disk_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(disk_data["status"], "succeeded")
+            self.assertIsNone(disk_data["quality"])
+            leftover_tmp = [p for p in manifest_path.parent.iterdir() if ".tmp." in p.name]
+            self.assertEqual(leftover_tmp, [])
+
+    def test_partial_worker_failure_invalidates_stale_success_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, duration=0.4, fps=10)
+            out_dir = root / "out"
+            lesson_out = out_dir / "test-lesson"
+            lesson_out.mkdir(parents=True, exist_ok=True)
+            manifest_path = lesson_out / "render_manifest.json"
+            write_manifest_atomic(manifest_path, {"status": "succeeded", "rendered_frame_count": 4})
+
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def flaky_worker(task: WorkerTask) -> WorkerResult:
+                if task.worker_id == 0:
+                    for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                        (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                    return WorkerResult(
+                        worker_id=0,
+                        start_index=task.frame_range.start_index,
+                        end_index=task.frame_range.end_index,
+                        status="succeeded",
+                        rendered_count=task.frame_range.count,
+                    )
+                raise RuntimeError("Worker 1 crashed unexpectedly")
+
+            manifest = render_lesson(
+                cfg,
+                output_dir=out_dir,
+                width=64,
+                height=36,
+                workers=2,
+                capture_format="jpg",
+                worker_runner=flaky_worker,
+                server_factory=_DummyServer,
+            )
+            self.assertEqual(manifest.status, "failed")
+            self.assertIn("Worker 1 crashed", manifest.error or "")
+            self.assertEqual(manifest.failed_frame_indices, [2, 3])
+            disk_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(disk_data["status"], "failed")
+            # Captured frames from worker 0 are preserved for diagnosis
+            self.assertTrue((lesson_out / "frames" / "frame_00000.jpg").is_file())
+            self.assertTrue((lesson_out / "logs" / "render.log").is_file())
+
+    def test_atomic_manifest_uses_os_replace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "render_manifest.json"
+            with mock.patch("pipeline.renderer.frame_renderer.os.replace", wraps= __import__("os").replace) as rep:
+                write_manifest_atomic(manifest_path, {"status": "succeeded"})
+                self.assertEqual(rep.call_count, 1)
+            self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["status"], "succeeded")
+
+    def test_player_html_traversal_and_missing_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root)
+            lesson_dir = cfg.parent
+            with self.assertRaises(RenderConfigError):
+                resolve_player_html(lesson_dir, "../../outside.html")
+            with self.assertRaises(RenderConfigError):
+                resolve_player_html(lesson_dir, "missing_player.html")
+
+    def test_invalid_lesson_config_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_cfg = Path(tmp) / "bad.json"
+            bad_cfg.write_text("{not valid json", encoding="utf-8")
+            with self.assertRaises(RenderConfigError):
+                render_lesson(bad_cfg, output_dir=Path(tmp) / "out")
+
+    def test_cli_rejects_invalid_arguments(self) -> None:
+        cases = [
+            ["lessons/pythagorean_theorem/lesson.config.json", "--fps", "0"],
+            ["lessons/pythagorean_theorem/lesson.config.json", "--width", "-10"],
+            ["lessons/pythagorean_theorem/lesson.config.json", "--workers", "0"],
+            ["lessons/pythagorean_theorem/lesson.config.json", "--timeout", "0"],
+            ["lessons/pythagorean_theorem/lesson.config.json", "--format", "bmp"],
+            ["lessons/pythagorean_theorem/lesson.config.json", "--quality", "101"],
+        ]
+        for argv in cases:
+            with self.assertRaises(SystemExit) as ctx:
+                render_cli_main(argv)
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_cli_returns_2_on_path_traversal_player_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _create_minimal_lesson(Path(tmp))
+            exit_code = render_cli_main(
+                [str(cfg), "--player-html", "../../escape.html", "--output-dir", str(Path(tmp) / "out")]
+            )
+            self.assertEqual(exit_code, 2)
+
+
+class TestLocalAssetServerSecurity(unittest.TestCase):
+    def test_serves_mime_types_and_blocks_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            (root / "app.js").write_text("export const x = 1;\n", encoding="utf-8", newline="\n")
+            (root / "secret.txt").write_text("nope", encoding="utf-8")
+            sub = root / "sub"
+            sub.mkdir()
+            (sub / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("secret", encoding="utf-8")
+
+            with LocalAssetServer(root) as server:
+                url = server.url_for(root / "app.js", query={"render": "1"})
+                with urllib.request.urlopen(url) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("javascript", resp.headers.get("Content-Type", ""))
+                    self.assertEqual(resp.read().decode("utf-8"), "export const x = 1;\n")
+
+                # Raw HTTP traversal attempt
+                traversal_url = f"{server.base_url}/sub/../../outside.txt"
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(traversal_url)
+                self.assertEqual(ctx.exception.code, 403)
+
+                with self.assertRaises(ValueError):
+                    server.url_for(outside)
+
+
+if __name__ == "__main__":
+    unittest.main()
