@@ -12,7 +12,8 @@ Reusable educational animation production engine for **Mathpro** (Mathematics, S
 - **Stage 4.2 (Complete):** FFmpeg MP4 video assembly and FFprobe output validation (`pipeline/assemble.py`, `pipeline/video/`), atomic temporary MP4 promotion, existing-output preservation, atomic `video_manifest.json`, opt-in `--assemble`/`--assemble-only`/`--validate-video` flags on `pipeline.render`, unit tests, and auto-gated real FFmpeg integration test.
 - **Stage 4.3.1 (Complete):** Narration audio integration (`pipeline/video/narration.py`), sample-accurate placement and deterministic overlap mixing via FFmpeg without time-stretching, lesson-config AAC encoding (`video.audioCodec`, `video.audioSampleRate`, `video.audioBitrate`), extended FFprobe audio checks, `--silent`/`--require-narration` CLI options, and unit + real-FFmpeg integration tests.
 - **Stage 4.3.2 (Complete):** Optional BGM and SFX configuration and deterministic 3-bus mixing (`pipeline/video/audio_tracks.py`) with independent volume (`volume`/`volumeDb`), looping/trimming, fades, concurrency-bounded sub-bus headroom, transparent multi-bus peak limiting (`alimiter`), manifest `bgm`/`sfx`/`audio_mix` sections, and unit + real-FFmpeg integration tests.
-- **Stage 4.3.3+ (Pending):** Audio ducking, loudness normalization, and subtitle generation.
+- **Stage 4.3.3 (Complete):** Deterministic BGM ducking (`volume` envelope automation from merged narration intervals), two-pass EBU R128 `loudnorm` loudness normalization with 192 kHz resampling safeguard, post-encode `ebur128=peak=true+sample` + float32 clipping quality measurement (`pipeline/video/audio_quality.py`), manifest `audio_ducking`/`audio_normalization`/`audio_quality` sections, and unit + real-FFmpeg integration tests.
+- **Stage 4.3.4+ (Pending):** Subtitle generation and burn-in.
 - **Stage 5 (Pending):** End-to-end smoke rendering, sample MP4, and final documentation.
 
 ## Stage 4.2 Quick Start

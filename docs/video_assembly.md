@@ -116,7 +116,45 @@ Optional `audio.bgm` and `audio.sfx` entries are supported in `lesson.config.jso
   - **Master bus:** When a single bus is active (`direct_single_bus`), it routes directly to `[aout]` (narration-only is bit-for-bit identical to Stage 4.3.1). When 2+ buses are active (`unity_bus_sum_with_peak_limiter`), buses sum at unity `1.0x` followed by a transparent lookahead peak limiter (`alimiter=limit=0.95:attack=5:release=50:level=false`) compatible with FFmpeg 4.3+ through FFmpeg 7+.
   - **Trade-off:** Below `0.95` (`-0.45 dBFS`), all buses remain untouched at their configured gains; only simultaneous multi-bus peaks above `0.95` are smoothly limited to prevent digital clipping.
 - **CLI & manifest:** `--silent` skips narration, BGM, and SFX (true silent Stage 4.2 mode). `video_manifest.json` adds `bgm`, `sfx`, and `audio_mix` sections alongside `narration`, `last_attempt`, and `current_output`.
-- **Known limitations:** Automatic BGM ducking (`duckingDb` is accepted in schema for forward compatibility), loudness normalization (`audio.normalization`), and subtitles are not applied in Stage 4.3.2.
+- **Known limitations:** Automatic BGM ducking, loudness normalization, and subtitles are handled in later stages (Stage 4.3.3 adds ducking, two-pass loudness normalization, and EBU R128 quality measurement; subtitles remain pending).
+
+## Stage 4.3.3 Audio Ducking, Loudness Normalization, and Quality Measurement
+
+Stage 4.3.3 adds optional automatic BGM ducking (`audio.ducking`), two-pass EBU R128 loudness normalization (`audio.normalization`), and post-encode audio quality measurement (`pipeline/video/audio_quality.py`) while leaving existing Stage 4.2 / 4.3.1 / 4.3.2 behavior unchanged when those sections are omitted or disabled.
+
+```json
+"audio": {
+  "ducking": {
+    "enabled": true,
+    "duckingDb": -12.0,
+    "attack": 0.2,
+    "release": 0.8
+  },
+  "normalization": {
+    "enabled": true,
+    "targetLufs": -16.0,
+    "truePeak": -1.5,
+    "lra": 11.0
+  }
+}
+```
+
+- **Deterministic BGM ducking (`deterministic_envelope_volume_automation`):**
+  - **Why envelope automation instead of `sidechaincompress`:** Sidechain compressors depend on real-time RMS/peak detector state and frame-boundary lookahead, which can vary across signal levels and FFmpeg versions. Generating a causal piecewise-linear `volume='<expr>':eval=frame` envelope directly from merged narration timeline intervals is 100% deterministic, seek-independent, compatible with FFmpeg 4.3+ through FFmpeg 7+, and keeps the narration bus completely outside the BGM control path.
+  - **Bounds & defaults:** `duckingDb` in `[-60, 0]` (default `-12.0` dB), `attack` in `[0, 5.0]` (default `0.2` s), `release` in `[0, 10.0]` (default `0.8` s).
+  - **Overlaps & gaps:** Overlapping or touching narration clips are merged into a single continuous window so BGM is never double-ducked. Multiple windows combine with a balanced binary `min(...)` tree, keeping transitions continuous across gaps shorter than `release`.
+  - **Bus isolation:** Ducking applies solely to the BGM sub-bus (all BGM tracks together, preserving each track's volume and fades). Narration and SFX buses are never modified.
+- **Two-pass EBU R128 loudness normalization (`two_pass_loudnorm`):**
+  - **Bounds & defaults:** `targetLufs` in `[-70, -5]` (default `-16.0` LUFS), `truePeak` in `[-9, 0]` (default `-1.5` dBTP), `lra` in `[1, 20]` (default `11.0` LU).
+  - **Pass 1 (measure):** Audio-only FFmpeg run (`-loglevel info -f null -`) with the exact same narration/BGM/SFX inputs and ducking graph measures `input_i`, `input_tp`, `input_lra`, `input_thresh`, and `target_offset`. Non-finite inputs (e.g., `-inf` on completely silent mixes), missing `loudnorm` filter support, or malformed JSON fail deterministically and preserve any existing valid MP4.
+  - **Pass 2 (normalize + mux):** Replays the identical filter graph with `linear=true` and Pass 1 measurements, then explicitly resamples back from `loudnorm`'s internal 192 kHz processing rate (`aresample=<sr>,aformat=sample_fmts=fltp:sample_rates=<sr>:channel_layouts=stereo,atrim=start_sample=0:end_sample=<total_samples>,asetpts=PTS-STARTPTS`) before AAC encoding and muxing with the original video timeline. Both Pass 1 and Pass 2 also pin `aformat=sample_fmts=fltp:sample_rates=<sr>:channel_layouts=stereo` **immediately before** `loudnorm` so FFmpeg 4.3 cannot propagate `loudnorm`'s 192 kHz rate upstream into `atrim=end_sample=...`.
+  - **No silent fallback:** If normalization is enabled and either pass or post-encode validation fails, the temporary MP4 is removed, any prior valid MP4 is preserved byte-for-byte, and `video_manifest.json` records `status: "failed"`.
+- **EBU R128 loudness, true-peak & clipping measurement (`audio_quality`):**
+  - Measures the **encoded AAC output inside the MP4** using `ebur128=peak=true+sample` together with decoded `f32le` PCM clipping detection (`|x| >= 1.0`).
+  - Reports `integrated_loudness` (LUFS), `loudness_range` (LU), `true_peak` (dBTP), `sample_peak` (dBFS), `clipped_samples`, `duration`, `sample_rate`, and `channel_layout` (`null` when unavailable), explicitly distinguishing **target**, **measured output**, and **validation status**.
+  - **AAC inter-sample true-peak overshoot:** Lossy AAC encoding can introduce small inter-sample peak overshoots above `loudnorm`'s pre-encode ceiling. Validation enforces `true_peak <= min(0.0, target_true_peak + 1.0)` dBTP and `clipped_samples == 0`, emitting an explicit warning whenever `target_true_peak < true_peak <= ceiling`.
+- **Manifest additions:** `video_manifest.json` adds `audio_ducking`, `audio_normalization`, and `audio_quality` sections alongside `narration`, `bgm`, `sfx`, `audio_mix`, `last_attempt`, and `current_output`. Candidate quality/normalization data is stored under `last_attempt` (`candidate_audio_quality`, `candidate_audio_normalization`) and `current_output.audio_quality` is populated **only** when the candidate is promoted—never from a rejected candidate.
+- **FFmpeg compatibility & limitations:** Verified with FFmpeg 4.3-era (`git-2020-07-21-b5f1e05`) using `volume ... eval=frame`, `loudnorm`, `ebur128=peak=true+sample`, `aresample`, and `alimiter`. Very short test clips (< 3 s) can exhibit wider EBU R128 gating variance (`±1.5 LU` validation tolerance). Subtitles, TTS, and ASR remain outside Stage 4.3.3.
 
 ## CLI Usage
 

@@ -23,13 +23,30 @@ from pipeline.video.ffprobe import (
     resolve_binary,
     validate_video_file,
 )
+from pipeline.video.audio_quality import (
+    AudioDuckingError,
+    AudioNormalizationConfigError,
+    AudioNormalizationExecutionError,
+    append_loudnorm_pass2_filter,
+    build_ducking_manifest,
+    build_empty_normalization_manifest,
+    build_empty_quality_manifest,
+    evaluate_audio_quality,
+    load_and_validate_ducking,
+    load_and_validate_normalization,
+    measure_audio_quality,
+    parse_loudnorm_json,
+    run_loudnorm_pass1,
+)
 from pipeline.video.audio_tracks import (
     BgmSfxError,
     build_master_audio_filter_complex,
     load_and_validate_bgm_and_sfx,
 )
 from pipeline.video.models import (
+    AudioDuckingSettings,
     AudioEncodingSettings,
+    AudioNormalizationSettings,
     BgmTrackSpec,
     NarrationClipSpec,
     SfxClipSpec,
@@ -272,6 +289,8 @@ def build_ffmpeg_command(
     sfx_clips: Optional[Sequence[SfxClipSpec]] = None,
     audio_settings: Optional[AudioEncodingSettings] = None,
     filter_complex: Optional[str] = None,
+    loglevel: str = "error",
+    nostats: bool = False,
 ) -> List[str]:
     """Construct a safe list-argument FFmpeg command for deterministic CFR MP4 assembly.
 
@@ -283,16 +302,22 @@ def build_ffmpeg_command(
     cmd = [
         ffmpeg_binary,
         "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-framerate",
-        str(int(fps)),
-        "-start_number",
-        "0",
-        "-i",
-        pattern,
     ]
+    if nostats:
+        cmd.append("-nostats")
+    cmd.extend(
+        [
+            "-loglevel",
+            str(loglevel),
+            "-y",
+            "-framerate",
+            str(int(fps)),
+            "-start_number",
+            "0",
+            "-i",
+            pattern,
+        ]
+    )
     narr_list = list(narration_clips or ())
     bgm_list = list(bgm_tracks or ())
     sfx_list = list(sfx_clips or ())
@@ -398,6 +423,18 @@ def _write_video_log(logs_dir: Path, manifest: VideoManifest) -> None:
         f"BGM:         enabled={manifest.bgm.get('enabled', False)} tracks={len(manifest.bgm.get('tracks', []))}",
         f"SFX:         enabled={manifest.sfx.get('enabled', False)} clips={len(manifest.sfx.get('clips', []))}",
         f"Master mix:  policy={manifest.audio_mix.get('policy', 'silent')} limiter={manifest.audio_mix.get('limiter_applied', False)}",
+        f"Ducking:     enabled={manifest.audio_ducking.get('enabled', False)} active={manifest.audio_ducking.get('active', False)} "
+        f"db={manifest.audio_ducking.get('ducking_db')} status={manifest.audio_ducking.get('validation_status', 'disabled')}",
+        f"Loudnorm:    enabled={manifest.audio_normalization.get('enabled', False)} "
+        f"mode={manifest.audio_normalization.get('processing_mode', 'none')} "
+        f"target={manifest.audio_normalization.get('target_lufs')} LUFS / TP<={manifest.audio_normalization.get('target_true_peak')} dBTP "
+        f"status={manifest.audio_normalization.get('validation_status', 'disabled')}",
+        f"Quality:     I={manifest.audio_quality.get('integrated_loudness')} LUFS "
+        f"LRA={manifest.audio_quality.get('loudness_range')} LU "
+        f"TP={manifest.audio_quality.get('true_peak')} dBTP "
+        f"SP={manifest.audio_quality.get('sample_peak')} dBFS "
+        f"clipped={manifest.audio_quality.get('clipped_samples')} "
+        f"status={manifest.audio_quality.get('validation_status', 'not_applicable')}",
         f"FFmpeg:      {manifest.ffmpeg_version or 'unavailable'}",
         f"FFprobe:     {manifest.ffprobe_version or 'unavailable'}",
         f"Elapsed:     {manifest.elapsed_seconds:.3f}s",
@@ -513,6 +550,19 @@ def assemble_video(
         "limiter": None,
         "total_samples": 0,
     }
+    audio_ducking_manifest: Dict[str, Any] = build_ducking_manifest(
+        AudioDuckingSettings(enabled=False),
+        narration_clips=(),
+        bgm_tracks=(),
+    )
+    audio_normalization_manifest: Dict[str, Any] = build_empty_normalization_manifest(None)
+    audio_quality_manifest: Dict[str, Any] = build_empty_quality_manifest("not_applicable")
+    norm_settings: Optional[AudioNormalizationSettings] = None
+    normalization_active = False
+    pass1_cmd: List[str] = []
+    pass1_stderr = ""
+    pass1_measured: Optional[Dict[str, Any]] = None
+    pass2_loudnorm_stats: Optional[Dict[str, Any]] = None
 
     try:
         ffmpeg_bin = resolve_binary(
@@ -576,17 +626,81 @@ def assemble_video(
             "mixing": extra_audio["sfx"]["mixing"],
         }
 
+        ducking_settings: Optional[AudioDuckingSettings] = None
+        if include_narration or include_bgm or include_sfx:
+            ducking_settings = load_and_validate_ducking(frame_manifest)
+            norm_settings = load_and_validate_normalization(frame_manifest)
+            audio_ducking_manifest = build_ducking_manifest(
+                ducking_settings,
+                narration_clips=narration_clips if narration_enabled else (),
+                bgm_tracks=bgm_tracks if bgm_enabled else (),
+            )
+            audio_normalization_manifest = build_empty_normalization_manifest(
+                norm_settings,
+                active=False,
+            )
+
         any_audio = narration_enabled or bgm_enabled or sfx_enabled
+        normalization_active = bool(any_audio and norm_settings is not None and norm_settings.enabled)
+        if norm_settings is not None and normalization_active:
+            audio_normalization_manifest = build_empty_normalization_manifest(
+                norm_settings,
+                active=True,
+                validation_status="pending",
+            )
+
         filter_complex: Optional[str] = None
+        ffmpeg_log_path = logs_dir / "ffmpeg.log"
         if any_audio:
-            filter_complex, audio_mix_manifest = build_master_audio_filter_complex(
+            base_filter_complex, audio_mix_manifest = build_master_audio_filter_complex(
                 narration_clips=narration_clips if narration_enabled else (),
                 bgm_tracks=bgm_tracks if bgm_enabled else (),
                 sfx_clips=sfx_clips if sfx_enabled else (),
                 sample_rate=audio_settings.sample_rate,
                 total_samples=total_samples,
                 channel_layout=audio_settings.channel_layout,
+                ducking_settings=ducking_settings,
+                audio_input_offset=1,
             )
+            if normalization_active and norm_settings is not None:
+                pass1_base_graph, _ = build_master_audio_filter_complex(
+                    narration_clips=narration_clips if narration_enabled else (),
+                    bgm_tracks=bgm_tracks if bgm_enabled else (),
+                    sfx_clips=sfx_clips if sfx_enabled else (),
+                    sample_rate=audio_settings.sample_rate,
+                    total_samples=total_samples,
+                    channel_layout=audio_settings.channel_layout,
+                    ducking_settings=ducking_settings,
+                    audio_input_offset=0,
+                )
+                pass1_measured, pass1_cmd, pass1_stderr = run_loudnorm_pass1(
+                    ffmpeg_binary=ffmpeg_bin,
+                    scheduled_duration=scheduled_duration,
+                    base_filter_complex_pass1=pass1_base_graph,
+                    settings=norm_settings,
+                    narration_clips=narration_clips if narration_enabled else (),
+                    bgm_tracks=bgm_tracks if bgm_enabled else (),
+                    sfx_clips=sfx_clips if sfx_enabled else (),
+                    sample_rate=audio_settings.sample_rate,
+                    channel_layout=audio_settings.channel_layout,
+                )
+                audio_normalization_manifest["measured_input"] = {
+                    "integrated_loudness": pass1_measured["input_i"],
+                    "true_peak": pass1_measured["input_tp"],
+                    "loudness_range": pass1_measured["input_lra"],
+                    "threshold": pass1_measured["input_thresh"],
+                    "target_offset": pass1_measured["target_offset"],
+                }
+                filter_complex = append_loudnorm_pass2_filter(
+                    base_filter_complex,
+                    settings=norm_settings,
+                    measured=pass1_measured,
+                    sample_rate=audio_settings.sample_rate,
+                    total_samples=total_samples,
+                    channel_layout=audio_settings.channel_layout,
+                )
+            else:
+                filter_complex = base_filter_complex
 
         ffmpeg_cmd = build_ffmpeg_command(
             ffmpeg_binary=ffmpeg_bin,
@@ -601,6 +715,8 @@ def assemble_video(
             sfx_clips=sfx_clips if sfx_enabled else None,
             audio_settings=audio_settings if any_audio else None,
             filter_complex=filter_complex,
+            loglevel="info" if normalization_active else "error",
+            nostats=normalization_active,
         )
 
         proc = subprocess.run(
@@ -609,22 +725,41 @@ def assemble_video(
             text=True,
             check=False,
         )
-        ffmpeg_log_path = logs_dir / "ffmpeg.log"
-        ffmpeg_log_content = (
+        log_sections: List[str] = []
+        if pass1_cmd:
+            log_sections.append(
+                f"=== LOUDNORM PASS 1 ===\nCommand: {pass1_cmd}\n--- STDERR ---\n{pass1_stderr}\n"
+            )
+        log_sections.append(
+            f"{'=== LOUDNORM PASS 2 ===' + chr(10) if pass1_cmd else ''}"
             f"Command: {ffmpeg_cmd}\n"
             f"Exit code: {proc.returncode}\n"
             f"--- STDOUT ---\n{proc.stdout or ''}\n"
             f"--- STDERR ---\n{proc.stderr or ''}\n"
         )
-        ffmpeg_log_path.write_text(ffmpeg_log_content, encoding="utf-8")
+        ffmpeg_log_path.write_text("\n".join(log_sections), encoding="utf-8")
 
         if proc.returncode != 0:
             assembly_status = "failed"
             stderr_tail = (proc.stderr or proc.stdout or "").strip()
+            if normalization_active:
+                audio_normalization_manifest["validation_status"] = "failed"
+                audio_normalization_manifest["errors"] = [
+                    f"FFmpeg loudnorm Pass 2 failed with exit code {proc.returncode}."
+                ]
             raise FFmpegExecutionError(
                 f"FFmpeg failed with exit code {proc.returncode}: "
                 f"{stderr_tail or 'no diagnostic output'} (see {ffmpeg_log_path})"
             )
+
+        if normalization_active:
+            try:
+                pass2_loudnorm_stats = parse_loudnorm_json(
+                    proc.stderr or "",
+                    require_finite_input=False,
+                )
+            except AudioNormalizationExecutionError:
+                pass2_loudnorm_stats = None
 
         assembly_status = "succeeded"
 
@@ -648,16 +783,91 @@ def assemble_video(
             error_message = (
                 "FFprobe validation failed: " + "; ".join(validation_result.errors)
             )
+            if normalization_active:
+                audio_normalization_manifest["validation_status"] = "failed"
+                audio_normalization_manifest["errors"] = [error_message]
         else:
-            validation_status = "succeeded"
-            os.replace(tmp_mp4_path, final_output_path)
-            promoted = True
+            if any_audio:
+                raw_quality = measure_audio_quality(
+                    tmp_mp4_path,
+                    ffmpeg_binary=ffmpeg_bin,
+                    probe_meta=validation_result.actual,
+                )
+                audio_quality_manifest = evaluate_audio_quality(
+                    raw_quality,
+                    normalization_settings=norm_settings,
+                    normalization_active=normalization_active,
+                )
+                if normalization_active and norm_settings is not None:
+                    measured_out_i = audio_quality_manifest.get("integrated_loudness")
+                    audio_normalization_manifest["measured_output"] = {
+                        "integrated_loudness": measured_out_i,
+                        "true_peak": audio_quality_manifest.get("true_peak"),
+                        "loudness_range": audio_quality_manifest.get("loudness_range"),
+                        "sample_peak": audio_quality_manifest.get("sample_peak"),
+                        "pre_aac_loudnorm": (
+                            {
+                                "output_i": pass2_loudnorm_stats["output_i"],
+                                "output_tp": pass2_loudnorm_stats["output_tp"],
+                                "output_lra": pass2_loudnorm_stats["output_lra"],
+                                "output_thresh": pass2_loudnorm_stats["output_thresh"],
+                            }
+                            if pass2_loudnorm_stats is not None
+                            else None
+                        ),
+                    }
+                    audio_normalization_manifest["normalization_type"] = (
+                        pass2_loudnorm_stats.get("normalization_type")
+                        if pass2_loudnorm_stats is not None
+                        else None
+                    )
+                    if pass1_measured is not None and measured_out_i is not None:
+                        audio_normalization_manifest["applied_gain"] = round(
+                            float(measured_out_i) - float(pass1_measured["input_i"]), 3
+                        )
+                    elif pass1_measured is not None and pass2_loudnorm_stats is not None:
+                        audio_normalization_manifest["applied_gain"] = round(
+                            float(pass2_loudnorm_stats["output_i"]) - float(pass1_measured["input_i"]), 3
+                        )
+                    audio_normalization_manifest["checks"] = dict(audio_quality_manifest.get("checks") or {})
+                    audio_normalization_manifest["warnings"] = list(audio_quality_manifest.get("warnings") or [])
+                    audio_normalization_manifest["errors"] = list(audio_quality_manifest.get("errors") or [])
+                    audio_normalization_manifest["validation_status"] = audio_quality_manifest["validation_status"]
 
-    except (NarrationError, BgmSfxError) as exc:
+            if normalization_active and audio_quality_manifest["validation_status"] != "succeeded":
+                validation_status = "failed"
+                error_message = (
+                    "Audio loudness/quality validation failed: "
+                    + "; ".join(audio_quality_manifest.get("errors") or ["unknown error"])
+                )
+            else:
+                validation_status = "succeeded"
+                os.replace(tmp_mp4_path, final_output_path)
+                promoted = True
+
+    except (NarrationError, BgmSfxError, AudioDuckingError, AudioNormalizationConfigError) as exc:
         if assembly_status == "skipped":
             assembly_status = "failed"
+        if isinstance(exc, AudioNormalizationConfigError):
+            audio_normalization_manifest["validation_status"] = "failed"
+            audio_normalization_manifest["errors"] = [str(exc)]
         error_message = str(exc)
         narration_error_to_raise = exc
+    except AudioNormalizationExecutionError as exc:
+        if assembly_status == "skipped":
+            assembly_status = "failed"
+        elif assembly_status == "succeeded" and validation_status == "skipped":
+            validation_status = "failed"
+        audio_normalization_manifest["validation_status"] = "failed"
+        audio_normalization_manifest["errors"] = [str(exc)]
+        if pass1_cmd:
+            ffmpeg_log_path = logs_dir / "ffmpeg.log"
+            ffmpeg_log_path.write_text(
+                f"=== LOUDNORM PASS 1 (FAILED) ===\nCommand: {pass1_cmd}\n"
+                f"Error: {exc}\n--- STDERR ---\n{pass1_stderr}\n",
+                encoding="utf-8",
+            )
+        error_message = str(exc)
     except (BinaryNotFoundError, FFmpegExecutionError, OSError, VideoAssemblyError) as exc:
         if assembly_status == "skipped":
             assembly_status = "failed"
@@ -691,6 +901,8 @@ def assemble_video(
         "ffmpeg_command": list(ffmpeg_cmd),
         "candidate_probe": candidate_probe,
         "candidate_validation": candidate_validation,
+        "candidate_audio_quality": audio_quality_manifest,
+        "candidate_audio_normalization": audio_normalization_manifest,
     }
 
     preserved_existing = not promoted and had_existing_output and final_output_path.is_file()
@@ -707,6 +919,7 @@ def assemble_video(
             "preserved_from_previous_attempt": False,
             "verified": True,
             "probe": candidate_probe,
+            "audio_quality": audio_quality_manifest,
             "probe_error": None,
         }
     elif preserved_existing:
@@ -801,6 +1014,9 @@ def assemble_video(
         bgm=bgm_manifest,
         sfx=sfx_manifest,
         audio_mix=audio_mix_manifest,
+        audio_ducking=audio_ducking_manifest,
+        audio_normalization=audio_normalization_manifest,
+        audio_quality=audio_quality_manifest,
         git_commit_sha=commit_sha,
         error=error_message,
     )

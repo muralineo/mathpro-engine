@@ -391,6 +391,7 @@ def build_narration_filter_complex(
     sample_rate: int,
     total_samples: int,
     channel_layout: str = DEFAULT_AUDIO_CHANNEL_LAYOUT,
+    input_start_index: int = 1,
 ) -> str:
     """Build a deterministic, clipping-safe FFmpeg filter_complex graph for narration.
 
@@ -418,7 +419,7 @@ def build_narration_filter_complex(
         clip = clips[0]
         delay_part = f",adelay={clip.start_samples}S:all=1" if clip.start_samples > 0 else ""
         return (
-            f"[1:a]aresample={sample_rate},"
+            f"[{input_start_index}:a]aresample={sample_rate},"
             f"aformat=sample_fmts=fltp:sample_rates={sample_rate}:channel_layouts={channel_layout}"
             f"{delay_part},"
             f"apad=whole_len={total_samples},"
@@ -428,7 +429,7 @@ def build_narration_filter_complex(
 
     labels: List[str] = []
     for idx, clip in enumerate(clips):
-        input_idx = idx + 1  # input 0 is the image sequence
+        input_idx = input_start_index + idx  # default 1 because input 0 is the image sequence
         label = f"narr{idx}"
         labels.append(f"[{label}]")
         delay_part = f",adelay={clip.start_samples}S:all=1" if clip.start_samples > 0 else ""

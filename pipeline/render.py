@@ -29,6 +29,10 @@ from pipeline.video.assembler import (
     assemble_video,
     validate_existing_video,
 )
+from pipeline.video.audio_quality import (
+    AudioDuckingError,
+    AudioNormalizationConfigError,
+)
 from pipeline.video.audio_tracks import BgmSfxError
 from pipeline.video.ffprobe import VideoAssemblyError
 from pipeline.video.narration import NarrationError
@@ -373,7 +377,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 include_bgm=include_audio,
                 include_sfx=include_audio,
             )
-        except (SourceFrameError, VideoConfigError, NarrationError, BgmSfxError, RenderConfigError) as exc:
+        except (
+            SourceFrameError,
+            VideoConfigError,
+            NarrationError,
+            BgmSfxError,
+            AudioDuckingError,
+            AudioNormalizationConfigError,
+            RenderConfigError,
+        ) as exc:
             if args.json:
                 print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
             else:
@@ -448,7 +460,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             include_bgm=include_audio,
             include_sfx=include_audio,
         )
-    except (SourceFrameError, VideoConfigError, NarrationError, BgmSfxError) as exc:
+    except (
+        SourceFrameError,
+        VideoConfigError,
+        NarrationError,
+        BgmSfxError,
+        AudioDuckingError,
+        AudioNormalizationConfigError,
+    ) as exc:
         if args.json:
             print(json.dumps({"status": "failed", "render": manifest.to_dict(), "error": str(exc)}, indent=2))
         else:
