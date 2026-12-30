@@ -343,6 +343,55 @@ def _invalidate_existing_manifest_on_config_error(
     _write_render_log(manifest_path.parent / "logs", manifest)
 
 
+def invalidate_stale_manifest_for_config(
+    config_path: str | Path,
+    *,
+    output_dir: Optional[str | Path] = None,
+    error_message: str,
+    player_html: str = "index.html",
+    requested_workers: Any = 0,
+    capture_format: str = "jpg",
+    quality: Any = None,
+    fps: Any = None,
+    width: Any = None,
+    height: Any = None,
+    started_at: Optional[str] = None,
+    start_mono: Optional[float] = None,
+    commit_sha: Optional[str] = None,
+    _target: Optional[tuple[Optional[str], Optional[Path]]] = None,
+) -> Optional[Path]:
+    """Safely invalidate an existing manifest belonging to config_path, if uniquely matched.
+
+    Returns the invalidated manifest path, or None if no safe existing manifest matches.
+    Never creates a misleading manifest and never modifies unrelated lesson output.
+    """
+    cfg_path = Path(config_path).resolve()
+    output_root = Path(output_dir).resolve() if output_dir is not None else (ENGINE_ROOT / "output")
+    lesson_id, manifest_path = (
+        _target if _target is not None else _identify_existing_manifest_target(cfg_path, output_root)
+    )
+    if lesson_id is None or manifest_path is None:
+        return None
+
+    _invalidate_existing_manifest_on_config_error(
+        lesson_id=lesson_id,
+        manifest_path=manifest_path,
+        cfg_path=cfg_path,
+        player_html=str(player_html),
+        error_message=error_message,
+        started_at=started_at or _utc_now_iso(),
+        start_mono=time.monotonic() if start_mono is None else start_mono,
+        requested_workers=requested_workers,
+        capture_format=capture_format,
+        quality=quality,
+        fps=fps,
+        width=width,
+        height=height,
+        commit_sha=commit_sha if commit_sha is not None else get_git_commit_sha(ENGINE_ROOT),
+    )
+    return manifest_path
+
+
 def _write_render_log(logs_dir: Path, manifest: RenderManifest) -> None:
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_path = logs_dir / "render.log"
@@ -414,26 +463,25 @@ def render_lesson(
 
     # Safely identify any pre-existing manifest belonging to this config BEFORE validation
     # so an invalid re-render attempt never leaves a stale status='succeeded' manifest.
-    stale_lesson_id, stale_manifest_path = _identify_existing_manifest_target(cfg_path, output_root)
+    stale_target = _identify_existing_manifest_target(cfg_path, output_root)
 
     def _fail_config(error_message: str, **meta: Any) -> None:
-        if stale_lesson_id is not None and stale_manifest_path is not None:
-            _invalidate_existing_manifest_on_config_error(
-                lesson_id=stale_lesson_id,
-                manifest_path=stale_manifest_path,
-                cfg_path=cfg_path,
-                player_html=meta.get("player_html", str(player_html)),
-                error_message=error_message,
-                started_at=started_at,
-                start_mono=start_mono,
-                requested_workers=workers,
-                capture_format=capture_format,
-                quality=quality,
-                fps=meta.get("fps", fps),
-                width=meta.get("width", width),
-                height=meta.get("height", height),
-                commit_sha=commit_sha,
-            )
+        invalidate_stale_manifest_for_config(
+            cfg_path,
+            output_dir=output_root,
+            error_message=error_message,
+            player_html=meta.get("player_html", str(player_html)),
+            requested_workers=workers,
+            capture_format=capture_format,
+            quality=quality,
+            fps=meta.get("fps", fps),
+            width=meta.get("width", width),
+            height=meta.get("height", height),
+            started_at=started_at,
+            start_mono=start_mono,
+            commit_sha=commit_sha,
+            _target=stale_target,
+        )
 
     config, report = load_and_validate_lesson(cfg_path)
     if config is None or not report.is_valid:

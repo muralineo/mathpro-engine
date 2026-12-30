@@ -81,10 +81,9 @@ const done = arguments[arguments.length - 1];
 """
 
 
-_HARMLESS_RESOURCE_PATTERNS = (
+_HARMLESS_ICON_PATTERNS = (
     "favicon.ico",
     "apple-touch-icon",
-    ".map",
 )
 
 _WEBGL_ERROR_PATTERNS = (
@@ -132,6 +131,7 @@ _CRITICAL_RESOURCE_PATTERNS = (
 _HTTP_5XX_RE = re.compile(r"\bstatus of 5\d\d\b", re.IGNORECASE)
 _HTTP_404_RE = re.compile(r"\bstatus of 404\b", re.IGNORECASE)
 _MAP_SUFFIX_RE = re.compile(r"\.map(?:[\s?#:'\"\-]|$)", re.IGNORECASE)
+_SOURCEMAP_404_RE = re.compile(r"\b(?:status(?: code)?(?::|\s+of)?\s*404|404\b)", re.IGNORECASE)
 
 
 def classify_console_message(
@@ -142,14 +142,19 @@ def classify_console_message(
 ) -> ConsoleDiagnostic:
     """Classify a browser console or runtime error into fatal vs non-fatal diagnostics.
 
-    Policy:
-    - Errors reported via window.__SCENE_ERROR__ / window.__SCENE_ERRORS__ are fatal.
-    - Harmless resource noise (favicon.ico, apple-touch-icon, source maps) is non-fatal.
-    - WebGL initialization/context/shader failures are fatal even at WARNING level.
-    - JavaScript runtime exceptions and module execution errors are fatal.
-    - Resource load failures are fatal only for critical assets (JS/MJS/JSON/CSS,
-      lesson/demo configs, /engine/, /node_modules/) or network/5xx failures.
-      Non-critical 404 resources are recorded as non-fatal warnings.
+    Precedence policy:
+    1. Errors reported via window.__SCENE_ERROR__ / window.__SCENE_ERRORS__ are fatal.
+    2. WebGL initialization/context/shader failures are fatal even at WARNING level.
+    3. JavaScript runtime exceptions and module execution errors are fatal (checked
+       before resource and source-map checks so e.g. ``items.map is not a function``
+       is never misclassified as a source map).
+    4. Harmless browser icon noise (favicon.ico, apple-touch-icon) is non-fatal.
+    5. Resource-load messages:
+       - Source-map (``.map``) loads with a confirmed HTTP 404 response are non-fatal.
+       - Critical assets (JS/MJS/JSON/CSS, lesson/demo configs, /engine/, /node_modules/),
+         network failures, and HTTP 5xx errors (including non-404 ``.map`` failures) are fatal.
+       - Other non-critical HTTP 404/resource warnings are non-fatal.
+    6. Remaining SEVERE messages are fatal; remaining non-SEVERE messages are non-fatal.
     """
     text = str(message or "").strip()
     norm_level = str(level or "").upper() or "UNKNOWN"
@@ -163,20 +168,6 @@ def classify_console_message(
             category="js_runtime_error",
             fatal=True,
             reason="Uncaught runtime or initialization error reported by page error handler.",
-        )
-
-    if (
-        "favicon.ico" in lower
-        or "apple-touch-icon" in lower
-        or bool(_MAP_SUFFIX_RE.search(lower))
-    ):
-        return ConsoleDiagnostic(
-            message=text,
-            source=source,
-            level=norm_level,
-            category="harmless_resource",
-            fatal=False,
-            reason="Harmless optional browser resource (favicon, touch icon, or source map).",
         )
 
     if any(pat in lower for pat in _WEBGL_ERROR_PATTERNS):
@@ -212,8 +203,39 @@ def classify_console_message(
             reason="JavaScript runtime exception or module execution error.",
         )
 
-    if "failed to load resource" in lower or "net::err_" in lower:
+    if any(pat in lower for pat in _HARMLESS_ICON_PATTERNS):
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="harmless_resource",
+            fatal=False,
+            reason="Harmless optional browser resource (favicon or touch icon).",
+        )
+
+    if (
+        "failed to load resource" in lower
+        or "net::err_" in lower
+        or "devtools failed to load sourcemap" in lower
+        or "devtools failed to load source map" in lower
+    ):
         is_5xx = bool(_HTTP_5XX_RE.search(lower))
+        is_sourcemap_404 = (
+            bool(_MAP_SUFFIX_RE.search(lower))
+            and bool(_SOURCEMAP_404_RE.search(lower))
+            and not is_5xx
+            and "err_connection_" not in lower
+            and "err_name_not_resolved" not in lower
+        )
+        if is_sourcemap_404:
+            return ConsoleDiagnostic(
+                message=text,
+                source=source,
+                level=norm_level,
+                category="harmless_resource",
+                fatal=False,
+                reason="Harmless missing source map (confirmed HTTP 404).",
+            )
         is_critical = is_5xx or any(pat in lower for pat in _CRITICAL_RESOURCE_PATTERNS)
         if is_critical:
             return ConsoleDiagnostic(

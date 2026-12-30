@@ -696,6 +696,70 @@ class TestConsoleErrorClassification(unittest.TestCase):
             diag = classify_console_message(msg, level=level, source=source)
             self.assertTrue(diag.fatal, msg=f"Expected fatal for [{level}/{source}]: {msg}")
 
+    def test_js_exception_containing_dot_map_is_fatal_and_sourcemap_404_is_non_fatal(self) -> None:
+        js_exc = "Uncaught TypeError: items.map is not a function"
+        diag = classify_console_message(js_exc, level="SEVERE", source="console")
+        self.assertTrue(diag.fatal)
+        self.assertEqual(diag.category, "js_runtime_error")
+
+        # Worker must fail when this exception appears in console logs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = FakeDriver(
+                capture_bytes=_make_image_bytes(64, 36, fmt="JPEG"),
+                console_logs=[{"level": "SEVERE", "message": js_exc}],
+            )
+            task = WorkerTask(
+                worker_id=0,
+                url="http://127.0.0.1/index.html?render=1",
+                frame_range=FrameRange(0, 0, 1),
+                fps=10,
+                width=64,
+                height=36,
+                frames_dir=root / "frames",
+                logs_dir=root / "logs",
+                capture_format="jpg",
+                quality=90,
+                timeout_seconds=5.0,
+            )
+            result = run_render_worker(
+                task,
+                session_factory=lambda _t: BrowserSession(
+                    64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver
+                ),
+            )
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.fatal_console_errors, [js_exc])
+
+        # Genuine source-map 404 remains non-fatal
+        map_404 = (
+            "http://127.0.0.1:62394/node_modules/three/build/three.module.js.map "
+            "- Failed to load resource: the server responded with a status of 404 (Not Found)"
+        )
+        map_diag = classify_console_message(map_404, level="SEVERE", source="console")
+        self.assertFalse(map_diag.fatal)
+        self.assertEqual(map_diag.category, "harmless_resource")
+
+        devtools_map_404 = (
+            "DevTools failed to load source map: Could not load content for "
+            "http://127.0.0.1:62394/node_modules/three/build/three.module.js.map: "
+            "HTTP error: status code 404, net::ERR_HTTP_RESPONSE_CODE_FAILURE"
+        )
+        devtools_diag = classify_console_message(devtools_map_404, level="WARNING", source="console")
+        self.assertFalse(devtools_diag.fatal)
+        self.assertEqual(devtools_diag.category, "harmless_resource")
+
+        map_500 = (
+            "http://127.0.0.1:62394/node_modules/three/build/three.module.js.map "
+            "- Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+        )
+        self.assertTrue(classify_console_message(map_500, level="SEVERE", source="console").fatal)
+        map_conn = (
+            "http://127.0.0.1:62394/node_modules/three/build/three.module.js.map "
+            "- Failed to load resource: net::ERR_CONNECTION_REFUSED"
+        )
+        self.assertTrue(classify_console_message(map_conn, level="SEVERE", source="console").fatal)
+
     def test_worker_succeeds_with_harmless_favicon_404_and_records_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -969,6 +1033,104 @@ class TestStaleManifestHandling(unittest.TestCase):
             self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8")), original)
             leftovers = [p for p in Path(tmp).iterdir() if ".tmp." in p.name]
             self.assertEqual(leftovers, [])
+
+    def test_cli_invalid_parameters_invalidate_matching_manifest_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-cli", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def ok_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            other_manifest = out_dir / "lesson-other" / "render_manifest.json"
+            write_manifest_atomic(other_manifest, {"lesson_id": "lesson-other", "status": "succeeded"})
+
+            cli_cases = [
+                ["--fps", "0"],
+                ["--width", "-10"],
+                ["--workers", "0"],
+                ["--format", "bmp"],
+                ["--quality", "101"],
+            ]
+            for bad_flags in cli_cases:
+                with self.subTest(bad_flags=bad_flags):
+                    # Reset lesson-cli manifest to succeeded before each invalid CLI attempt
+                    first = render_lesson(
+                        cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                        worker_runner=ok_worker, server_factory=_DummyServer,
+                    )
+                    self.assertEqual(first.status, "succeeded")
+
+                    with self.assertRaises(SystemExit) as ctx:
+                        render_cli_main([str(cfg), "--output-dir", str(out_dir), *bad_flags])
+                    self.assertEqual(ctx.exception.code, 2)
+
+                    disk = json.loads(
+                        (out_dir / "lesson-cli" / "render_manifest.json").read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(disk["status"], "failed")
+                    self.assertIn("Invalid CLI arguments", disk["error"])
+                    self.assertEqual(
+                        json.loads(other_manifest.read_text(encoding="utf-8"))["status"],
+                        "succeeded",
+                    )
+
+            # Invalid CLI parameter against a config with no existing manifest creates nothing
+            fresh_cfg = _create_minimal_lesson(root, lesson_id="lesson-fresh", duration=0.2, fps=10)
+            before_dirs = sorted(p.name for p in out_dir.iterdir())
+            with self.assertRaises(SystemExit) as ctx:
+                render_cli_main([str(fresh_cfg), "--output-dir", str(out_dir), "--fps", "0"])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertEqual(sorted(p.name for p in out_dir.iterdir()), before_dirs)
+
+    def test_cli_normal_success_unaffected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-cli-ok", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def fake_render_lesson(config_path, **kwargs):
+                return render_lesson(
+                    config_path,
+                    output_dir=kwargs["output_dir"],
+                    width=64,
+                    height=36,
+                    workers=1,
+                    worker_runner=lambda task: (
+                        [
+                            (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                            for i in range(task.frame_range.start_index, task.frame_range.end_index)
+                        ]
+                        and WorkerResult(
+                            worker_id=task.worker_id,
+                            start_index=task.frame_range.start_index,
+                            end_index=task.frame_range.end_index,
+                            status="succeeded",
+                            rendered_count=task.frame_range.count,
+                        )
+                    ),
+                    server_factory=_DummyServer,
+                )
+
+            with mock.patch("pipeline.render.render_lesson", side_effect=fake_render_lesson):
+                stdout_buf = io.StringIO()
+                with mock.patch("sys.stdout", stdout_buf):
+                    code = render_cli_main([str(cfg), "--output-dir", str(out_dir), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout_buf.getvalue())
+            self.assertEqual(payload["status"], "succeeded")
+            self.assertEqual(payload["lesson_id"], "lesson-cli-ok")
 
 
 if __name__ == "__main__":
