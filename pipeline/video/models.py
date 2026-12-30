@@ -100,6 +100,98 @@ class NarrationClipSpec:
         }
 
 
+@dataclass(frozen=True)
+class BgmTrackSpec:
+    """Validated background music track scheduled on the deterministic audio timeline."""
+
+    id: str
+    file: str
+    resolved_path: Path
+    start: float
+    configured_end: Optional[float]
+    effective_end: float
+    start_samples: int
+    active_samples: int
+    actual_duration: float
+    volume: float
+    volume_db: Optional[float]
+    loop: bool
+    loops_applied: bool
+    fade_in: float
+    fade_out: float
+    source_codec: Optional[str]
+    source_sample_rate: Optional[int]
+    source_channels: Optional[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "file": self.file,
+            "resolved_path": str(self.resolved_path),
+            "start": self.start,
+            "configured_end": self.configured_end,
+            "effective_end": self.effective_end,
+            "start_samples": self.start_samples,
+            "active_samples": self.active_samples,
+            "actual_duration": self.actual_duration,
+            "volume": self.volume,
+            "volume_db": self.volume_db,
+            "loop": self.loop,
+            "loops_applied": self.loops_applied,
+            "fade_in": self.fade_in,
+            "fade_out": self.fade_out,
+            "source_codec": self.source_codec,
+            "source_sample_rate": self.source_sample_rate,
+            "source_channels": self.source_channels,
+        }
+
+
+@dataclass(frozen=True)
+class SfxClipSpec:
+    """Validated sound effect clip scheduled on the deterministic audio timeline."""
+
+    id: str
+    scene_id: Optional[str]
+    file: str
+    resolved_path: Path
+    start: float
+    configured_end: Optional[float]
+    effective_end: float
+    start_samples: int
+    active_samples: int
+    actual_duration: float
+    trimmed_to_timeline: bool
+    volume: float
+    volume_db: Optional[float]
+    fade_in: float
+    fade_out: float
+    source_codec: Optional[str]
+    source_sample_rate: Optional[int]
+    source_channels: Optional[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "scene_id": self.scene_id,
+            "file": self.file,
+            "resolved_path": str(self.resolved_path),
+            "start": self.start,
+            "configured_end": self.configured_end,
+            "effective_end": self.effective_end,
+            "start_samples": self.start_samples,
+            "active_samples": self.active_samples,
+            "actual_duration": self.actual_duration,
+            "trimmed_to_timeline": self.trimmed_to_timeline,
+            "volume": self.volume,
+            "volume_db": self.volume_db,
+            "fade_in": self.fade_in,
+            "fade_out": self.fade_out,
+            "source_codec": self.source_codec,
+            "source_sample_rate": self.source_sample_rate,
+            "source_channels": self.source_channels,
+        }
+
+
 @dataclass
 class VideoProbeMetadata:
     """Normalized metadata extracted from an MP4 file via FFprobe."""
@@ -214,6 +306,9 @@ class VideoManifest:
     last_attempt: Dict[str, Any] = field(default_factory=dict)
     current_output: Dict[str, Any] = field(default_factory=dict)
     narration: Dict[str, Any] = field(default_factory=dict)
+    bgm: Dict[str, Any] = field(default_factory=dict)
+    sfx: Dict[str, Any] = field(default_factory=dict)
+    audio_mix: Dict[str, Any] = field(default_factory=dict)
     git_commit_sha: Optional[str] = None
     error: Optional[str] = None
 
