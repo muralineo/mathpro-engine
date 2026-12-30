@@ -1,0 +1,397 @@
+{
+  "schemaVersion": "1.0",
+  "id": "pythagorean-theorem-3d",
+  "title": "The Pythagorean Theorem",
+  "description": "3D geometric proof of the Pythagorean theorem (a² + b² = c²) using a 3-4-5 right triangle, three attached squares, and 25 animated unit cubes (9 + 16 = 25).",
+  "subject": "mathematics",
+  "sceneEntry": "scene.js",
+  "theme": {
+    "preset": "pythagorean-classic",
+    "palette": {
+      "background": "#040914",
+      "sceneBackground": "#040B18",
+      "navy": "#061022",
+      "royalBlue": "#1D4ED8",
+      "cyan": "#38BDF8",
+      "green": "#34D399",
+      "orange": "#FB923C",
+      "gold": "#FDE047",
+      "white": "#F8FAFC"
+    },
+    "fontFamily": "'Inter', 'Inter Display', -apple-system, BlinkMacSystemFont, 'DejaVu Sans', sans-serif"
+  },
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 55.0,
+    "codec": "libx264",
+    "pixelFormat": "yuv420p",
+    "crf": 18,
+    "preset": "medium",
+    "audioCodec": "aac",
+    "audioSampleRate": 48000,
+    "audioBitrate": "192k"
+  },
+  "assets": [],
+  "scenes": [
+    {
+      "id": "scene1_intro",
+      "title": "Hook & Introduction",
+      "role": "hook",
+      "start": 0.0,
+      "duration": 7.0,
+      "camera": {
+        "mode": "perspective",
+        "position": [0.0, 9.5, 15.5],
+        "target": [-0.66, 0.2, 0.5],
+        "fov": 36,
+        "orthoBlend": 0.0,
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 7.0,
+            "ease": "power2.inOut",
+            "position": [0.4, 6.2, 8.6],
+            "target": [-0.66, 0.15, 0.5],
+            "fov": 36,
+            "orthoBlend": 0.0
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "scene-chip",
+          "type": "progress_indicator",
+          "props": { "label": "GEOMETRY • RIGHT TRIANGLES" }
+        },
+        {
+          "id": "main-title",
+          "type": "animated_title",
+          "props": {
+            "eyebrow": "Geometric Proof in 3D",
+            "title": "THE PYTHAGOREAN THEOREM",
+            "subtitle": "Why do the two smaller squares add up to the largest?"
+          }
+        },
+        {
+          "id": "coordinate-grid",
+          "type": "object_3d",
+          "props": { "primitive": "radial_shader_grid", "size": 66 }
+        },
+        {
+          "id": "right-triangle-345",
+          "type": "geometric_shape",
+          "props": { "shape": "right_triangle_3d", "a": 3, "b": 4, "c": 5, "unit": "cm" }
+        }
+      ],
+      "animations": [
+        { "target": "coordinate-grid", "type": "radial_reveal", "at": 0.0, "duration": 3.2, "ease": "power2.out" },
+        { "target": "main-title", "type": "fade_up_in", "at": 0.35, "duration": 0.9, "ease": "power3.out" },
+        { "target": "right-triangle-345", "type": "draw_edges", "at": 1.4, "duration": 3.2, "ease": "power3.out" },
+        { "target": "main-title", "type": "fade_up_out", "at": 5.7, "duration": 0.8, "ease": "power2.in" }
+      ],
+      "transition": { "type": "camera_bridge", "duration": 0.0 }
+    },
+    {
+      "id": "scene2_triangle",
+      "title": "Introduce the 3-4-5 Right Triangle",
+      "role": "concept_explanation",
+      "start": 7.0,
+      "duration": 8.0,
+      "camera": {
+        "mode": "perspective",
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 2.2,
+            "ease": "power2.inOut",
+            "position": [5.8, 6.6, 6.8],
+            "target": [-0.5, 0.1, 0.45],
+            "fov": 32
+          },
+          {
+            "at": 2.2,
+            "duration": 5.8,
+            "ease": "sine.inOut",
+            "position": [4.5, 7.4, 7.8]
+          }
+        ]
+      },
+      "components": [
+        { "id": "lbl-a", "type": "label_3d", "props": { "text": "a = 3 cm", "color": "blue", "anchor": [-0.72, 0.45, -1.5] } },
+        { "id": "lbl-b", "type": "label_3d", "props": { "text": "b = 4 cm", "color": "green", "anchor": [2.0, 0.45, 0.65] } },
+        { "id": "lbl-c", "type": "label_3d", "props": { "text": "c = 5 cm", "color": "orange", "anchor": [2.48, 0.45, -2.05] } },
+        { "id": "lbl-90", "type": "label_3d", "props": { "text": "90°", "variant": "angle-badge", "anchor": [0.42, 0.55, -0.42] } },
+        {
+          "id": "hypotenuse-caption",
+          "type": "typography_overlay",
+          "props": {
+            "variant": "caption-bar",
+            "text": "The hypotenuse (c) is always the longest side of a right-angled triangle, directly opposite the 90° angle."
+          }
+        }
+      ],
+      "animations": [
+        { "target": "lbl-a", "type": "fade_in", "at": 1.6, "duration": 0.7 },
+        { "target": "lbl-b", "type": "fade_in", "at": 2.2, "duration": 0.7 },
+        { "target": "lbl-c", "type": "fade_in", "at": 2.8, "duration": 0.7 },
+        { "target": "lbl-90", "type": "fade_in", "at": 3.5, "duration": 0.7 },
+        { "target": "hypotenuse-caption", "type": "fade_up_in", "at": 4.2, "duration": 0.9 },
+        { "target": "hypotenuse-caption", "type": "fade_down_out", "at": 7.3, "duration": 0.7 }
+      ]
+    },
+    {
+      "id": "scene3_squares",
+      "title": "Construct Three Attached Squares",
+      "role": "visual_demonstration",
+      "start": 15.0,
+      "duration": 15.0,
+      "camera": {
+        "mode": "perspective",
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 2.0,
+            "ease": "power2.inOut",
+            "position": [1.5, 14.4, 12.8],
+            "target": [0.0, 0.1, 0.2],
+            "fov": 35
+          },
+          {
+            "at": 10.5,
+            "duration": 2.4,
+            "ease": "power2.inOut",
+            "position": [9.8, 7.6, 10.8],
+            "target": [0.0, 0.15, 0.0]
+          },
+          {
+            "at": 12.9,
+            "duration": 2.1,
+            "ease": "power2.inOut",
+            "position": [-4.2, 9.0, 12.8],
+            "target": [0.0, 0.15, 0.0]
+          }
+        ]
+      },
+      "components": [
+        { "id": "square-a", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 3, "color": "blue" } },
+        { "id": "square-b", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 4, "color": "green" } },
+        { "id": "square-c", "type": "geometric_shape", "props": { "shape": "attached_square_3d", "side": 5, "color": "orange" } },
+        { "id": "lbl-sqA", "type": "label_3d", "props": { "title": "Square A", "math": "3 × 3 = 9 cm²", "anchor": [-1.5, 0.55, -1.5] } },
+        { "id": "lbl-sqB", "type": "label_3d", "props": { "title": "Square B", "math": "4 × 4 = 16 cm²", "anchor": [2.0, 0.55, 2.0] } },
+        { "id": "lbl-sqC", "type": "label_3d", "props": { "title": "Square C", "math": "5 × 5 = 25 cm²", "anchor": [3.5, 0.55, -3.5] } }
+      ],
+      "animations": [
+        { "target": "square-a", "type": "extrude_outward", "at": 1.5, "duration": 1.8, "ease": "power3.inOut" },
+        { "target": "lbl-sqA", "type": "fade_in", "at": 3.0, "duration": 0.7 },
+        { "target": "square-b", "type": "extrude_outward", "at": 4.5, "duration": 1.8, "ease": "power3.inOut" },
+        { "target": "lbl-sqB", "type": "fade_in", "at": 6.0, "duration": 0.7 },
+        { "target": "square-c", "type": "extrude_outward", "at": 7.5, "duration": 1.9, "ease": "power3.inOut" },
+        { "target": "lbl-sqC", "type": "fade_in", "at": 9.1, "duration": 0.7 }
+      ]
+    },
+    {
+      "id": "scene4_proof",
+      "title": "Unit Cube Area Verification (9 + 16 = 25)",
+      "role": "visual_demonstration",
+      "start": 30.0,
+      "duration": 13.0,
+      "camera": {
+        "mode": "blend",
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 2.0,
+            "ease": "power2.inOut",
+            "position": [-0.2, 19.2, 7.8],
+            "target": [-0.35, 0.15, 0.35],
+            "fov": 35,
+            "orthoBlend": 1.0
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "unit-cubes-25",
+          "type": "object_3d",
+          "props": { "primitive": "pythagorean_unit_cubes", "blueCount": 9, "greenCount": 16, "totalCount": 25 }
+        },
+        {
+          "id": "scene4-hud",
+          "type": "equation_renderer",
+          "props": {
+            "eyebrow": "Unit Area Verification (1 cm² Blocks)",
+            "expression": "9 + 16 = 25"
+          }
+        }
+      ],
+      "animations": [
+        { "target": "scene4-hud", "type": "fade_down_in", "at": 1.2, "duration": 0.8 },
+        { "target": "unit-cubes-25", "type": "spawn_cubes", "at": 1.8, "duration": 1.6 },
+        { "target": "unit-cubes-25", "type": "transfer_green_to_c", "at": 3.8, "duration": 3.4 },
+        { "target": "unit-cubes-25", "type": "transfer_blue_to_c", "at": 7.5, "duration": 3.1 },
+        { "target": "scene4-hud", "type": "fade_up_out", "at": 12.4, "duration": 0.6 }
+      ]
+    },
+    {
+      "id": "scene5_theorem",
+      "title": "Theorem Reveal & Recap",
+      "role": "recap",
+      "start": 43.0,
+      "duration": 12.0,
+      "camera": {
+        "mode": "perspective",
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 2.4,
+            "ease": "power2.inOut",
+            "position": [4.1, 14.5, 16.2],
+            "target": [3.15, 0.15, 0.75],
+            "fov": 36,
+            "orthoBlend": 0.0
+          },
+          {
+            "at": 2.5,
+            "duration": 9.5,
+            "ease": "sine.inOut",
+            "position": [5.0, 13.8, 15.6],
+            "target": [3.15, 0.15, 0.75]
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "theorem-panel",
+          "type": "equation_renderer",
+          "props": {
+            "tag": "The Pythagorean Theorem",
+            "formula": "a² + b² = c²",
+            "steps": ["3² + 4² = 5²", "9 + 16 = 25"]
+          }
+        },
+        {
+          "id": "final-statement",
+          "type": "typography_overlay",
+          "props": {
+            "variant": "bottom-banner",
+            "text": "THE SUM OF THE SQUARES OF THE TWO SHORTER SIDES EQUALS THE SQUARE OF THE HYPOTENUSE."
+          }
+        }
+      ],
+      "animations": [
+        { "target": "theorem-panel", "type": "reveal_steps", "at": 2.0, "duration": 5.0 },
+        { "target": "final-statement", "type": "fade_up_in", "at": 7.6, "duration": 1.1 }
+      ]
+    }
+  ],
+  "audio": {
+    "narration": [
+      {
+        "id": "narr_scene1",
+        "sceneId": "scene1_intro",
+        "file": null,
+        "start": 0.5,
+        "declaredDuration": 6.2,
+        "maxDuration": 6.2,
+        "text": "Why do the two smaller squares on a right triangle add up to the largest square?"
+      },
+      {
+        "id": "narr_scene2",
+        "sceneId": "scene2_triangle",
+        "file": null,
+        "start": 7.1,
+        "declaredDuration": 7.6,
+        "maxDuration": 7.6,
+        "text": "Consider a 3-4-5 right triangle. The hypotenuse c is the longest side, directly opposite the 90-degree angle."
+      },
+      {
+        "id": "narr_scene3",
+        "sceneId": "scene3_squares",
+        "file": null,
+        "start": 16.2,
+        "declaredDuration": 13.2,
+        "maxDuration": 13.2,
+        "text": "Now construct a square on each side: Square A has area 9, Square B has area 16, and Square C has area 25."
+      },
+      {
+        "id": "narr_scene4",
+        "sceneId": "scene4_proof",
+        "file": null,
+        "start": 30.8,
+        "declaredDuration": 11.9,
+        "maxDuration": 11.9,
+        "text": "Dividing the smaller squares into 9 blue and 16 green unit cubes, all 25 blocks fit into Square C with zero overlap."
+      },
+      {
+        "id": "narr_scene5",
+        "sceneId": "scene5_theorem",
+        "file": null,
+        "start": 43.6,
+        "declaredDuration": 10.9,
+        "maxDuration": 10.9,
+        "text": "That gives us the Pythagorean theorem: a squared plus b squared equals c squared."
+      }
+    ],
+    "bgm": null,
+    "sfx": [],
+    "normalization": {
+      "enabled": true,
+      "targetLufs": -16.0,
+      "truePeak": -1.5,
+      "lra": 11.0
+    },
+    "silenceDetection": {
+      "enabled": true,
+      "thresholdDb": -42.0,
+      "minSilenceSeconds": 2.0,
+      "maxAllowedPauseSeconds": 3.5
+    }
+  },
+  "subtitles": {
+    "mode": "explicit_cues",
+    "file": null,
+    "burnIn": false,
+    "cues": [
+      {
+        "start": 0.5,
+        "end": 6.5,
+        "text": "Why do the two smaller squares on a right triangle add up to the largest square?"
+      },
+      {
+        "start": 7.2,
+        "end": 14.5,
+        "text": "In a 3-4-5 right triangle, the hypotenuse c is the longest side, opposite the 90° angle."
+      },
+      {
+        "start": 16.5,
+        "end": 29.0,
+        "text": "Building a square on each side gives areas of 9 cm², 16 cm², and 25 cm²."
+      },
+      {
+        "start": 31.0,
+        "end": 42.5,
+        "text": "Moving all 16 green cubes and 9 blue cubes fills Square C completely: 9 + 16 = 25."
+      },
+      {
+        "start": 44.0,
+        "end": 54.5,
+        "text": "The Pythagorean Theorem: a² + b² = c²."
+      }
+    ]
+  },
+  "preview": {
+    "keyframes": [
+      { "time": 4.5,  "label": "S1: 4.5s Title & Triangle" },
+      { "time": 12.5, "label": "S2: 12.5s Isometric & Labels" },
+      { "time": 19.0, "label": "S3: 19.0s Square A" },
+      { "time": 25.0, "label": "S3: 25.0s All 3 Squares" },
+      { "time": 27.5, "label": "S3: 27.5s 3D Orbit" },
+      { "time": 33.2, "label": "S4: 33.2s Ortho + Cubes" },
+      { "time": 39.2, "label": "S4: 39.2s Blocks Flying" },
+      { "time": 41.8, "label": "S4: 41.8s 9+16=25 Filled" },
+      { "time": 53.0, "label": "S5: 53.0s Theorem Reveal" }
+    ]
+  }
+}

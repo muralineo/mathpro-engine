@@ -1,0 +1,11 @@
+{
+  "name": "mathpro-animation-engine",
+  "version": "1.0.0",
+  "description": "Reusable educational animation production engine for Mathpro (Mathematics, Science, and AI) using Three.js, GSAP, Selenium, Chrome, and FFmpeg.",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "three": "^0.188.0"
+  }
+}

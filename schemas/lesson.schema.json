@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mathpro.local/schemas/lesson.schema.json",
+  "title": "Mathpro Animation Engine V1 Lesson Configuration",
+  "description": "Declarative configuration schema for a Mathpro educational animation lesson.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "title", "subject", "video", "scenes"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+      "description": "Unique lowercase slug identifying the lesson."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "type": "string",
+      "enum": ["mathematics", "science", "ai", "general"]
+    },
+    "sceneEntry": {
+      "type": ["string", "null"],
+      "description": "Optional relative path to a custom JS scene module for specialised visualisations."
+    },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["mathpro-default", "pythagorean-classic", "custom"],
+          "default": "mathpro-default"
+        },
+        "palette": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "fontFamily": {
+          "type": "string"
+        }
+      }
+    },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "fps", "duration"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 320, "maximum": 7680, "default": 1920 },
+        "height": { "type": "integer", "minimum": 180, "maximum": 4320, "default": 1080 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 120, "default": 30 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "codec": { "type": "string", "enum": ["libx264", "libx265"], "default": "libx264" },
+        "pixelFormat": { "type": "string", "default": "yuv420p" },
+        "crf": { "type": "integer", "minimum": 0, "maximum": 51, "default": 18 },
+        "preset": {
+          "type": "string",
+          "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+          "default": "medium"
+        },
+        "audioCodec": { "type": "string", "enum": ["aac"], "default": "aac" },
+        "audioSampleRate": { "type": "integer", "enum": [44100, 48000], "default": 48000 },
+        "audioBitrate": { "type": "string", "default": "192k" }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "description": "External static assets (images, SVGs, fonts, textures, 3D models) required by the lesson.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "path"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["image", "svg", "font", "texture", "model", "data"] },
+          "path": { "type": "string", "minLength": 1 },
+          "required": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "start", "duration"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+          },
+          "title": { "type": "string" },
+          "role": {
+            "type": "string",
+            "enum": [
+              "hook",
+              "introduction",
+              "concept_explanation",
+              "visual_demonstration",
+              "practical_example",
+              "knowledge_check",
+              "recap",
+              "outro",
+              "custom"
+            ]
+          },
+          "start": { "type": "number", "minimum": 0 },
+          "duration": { "type": "number", "exclusiveMinimum": 0 },
+          "camera": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "mode": { "type": "string", "enum": ["perspective", "orthographic", "blend"] },
+              "position": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "target": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "fov": { "type": "number", "minimum": 5, "maximum": 140 },
+              "orthoBlend": { "type": "number", "minimum": 0, "maximum": 1 },
+              "keyframes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["at"],
+                  "properties": {
+                    "at": { "type": "number", "minimum": 0 },
+                    "duration": { "type": "number", "minimum": 0 },
+                    "ease": { "type": "string" },
+                    "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "target": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "fov": { "type": "number", "minimum": 5, "maximum": 140 },
+                    "orthoBlend": { "type": "number", "minimum": 0, "maximum": 1 }
+                  }
+                }
+              }
+            }
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "type"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "animated_title",
+                    "typography_overlay",
+                    "equation_renderer",
+                    "geometric_shape",
+                    "graph_chart",
+                    "diagram",
+                    "object_3d",
+                    "arrow_annotation",
+                    "label_3d",
+                    "progress_indicator",
+                    "custom"
+                  ]
+                },
+                "props": { "type": "object" },
+                "assetRef": { "type": "string" }
+              }
+            }
+          },
+          "animations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["target", "type", "at"],
+              "properties": {
+                "target": { "type": "string", "minLength": 1 },
+                "type": { "type": "string", "minLength": 1 },
+                "at": { "type": "number", "minimum": 0 },
+                "duration": { "type": "number", "minimum": 0 },
+                "ease": { "type": "string" },
+                "params": { "type": "object" }
+              }
+            }
+          },
+          "transition": {
+            "type": "object",
+            "properties": {
+              "type": { "type": "string", "enum": ["none", "fade", "wipe", "camera_bridge"] },
+              "duration": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "narration": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "sceneId", "start"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "sceneId": { "type": "string", "minLength": 1 },
+              "file": { "type": ["string", "null"] },
+              "start": { "type": "number", "minimum": 0 },
+              "declaredDuration": { "type": "number", "exclusiveMinimum": 0 },
+              "maxDuration": { "type": "number", "exclusiveMinimum": 0 },
+              "text": { "type": "string" }
+            }
+          }
+        },
+        "bgm": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": {
+            "file": { "type": "string", "minLength": 1 },
+            "start": { "type": "number", "minimum": 0, "default": 0 },
+            "volumeDb": { "type": "number", "default": -20 },
+            "duckingDb": { "type": "number", "default": -8 },
+            "fadeIn": { "type": "number", "minimum": 0, "default": 1.0 },
+            "fadeOut": { "type": "number", "minimum": 0, "default": 2.0 },
+            "loop": { "type": "boolean", "default": true }
+          }
+        },
+        "sfx": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "file", "start"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "file": { "type": "string", "minLength": 1 },
+              "start": { "type": "number", "minimum": 0 },
+              "volumeDb": { "type": "number", "default": -6 }
+            }
+          }
+        },
+        "normalization": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "targetLufs": { "type": "number", "default": -16.0 },
+            "truePeak": { "type": "number", "default": -1.5 },
+            "lra": { "type": "number", "default": 11.0 }
+          }
+        },
+        "silenceDetection": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Configurable warning-only silence checks to allow intentional educational pauses.",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "thresholdDb": { "type": "number", "default": -42.0 },
+            "minSilenceSeconds": { "type": "number", "exclusiveMinimum": 0, "default": 2.0 },
+            "maxAllowedPauseSeconds": { "type": "number", "exclusiveMinimum": 0, "default": 3.5 }
+          }
+        }
+      }
+    },
+    "subtitles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["none", "external_srt", "external_vtt", "explicit_cues"],
+          "default": "none"
+        },
+        "file": {
+          "type": ["string", "null"],
+          "description": "Relative path to external .srt or .vtt file when mode is external_srt or external_vtt."
+        },
+        "burnIn": { "type": "boolean", "default": false },
+        "cues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "end", "text"],
+            "properties": {
+              "start": { "type": "number", "minimum": 0 },
+              "end": { "type": "number", "exclusiveMinimum": 0 },
+              "text": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keyframes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["time", "label"],
+            "properties": {
+              "time": { "type": "number", "minimum": 0 },
+              "label": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

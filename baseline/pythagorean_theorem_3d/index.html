@@ -1,0 +1,1227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1920, height=1080, initial-scale=1.0">
+<title>The Pythagorean Theorem – 3D Educational Animation</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #040914;
+    font-family: 'Inter', 'Inter Display', -apple-system, BlinkMacSystemFont, 'DejaVu Sans', sans-serif;
+    color: #F8FAFC;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  #webgl-container {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+  }
+
+  canvas {
+    display: block;
+    width: 1920px !important;
+    height: 1080px !important;
+  }
+
+  #vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(4, 9, 20, 0) 54%, rgba(2, 6, 15, 0.56) 100%);
+  }
+
+  #ui-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* Scene 1: Main Title */
+  #main-title-wrap {
+    position: absolute;
+    top: 86px;
+    left: 0;
+    width: 100%;
+    text-align: center;
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  .title-eyebrow {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: 0.36em;
+    text-transform: uppercase;
+    color: #60A5FA;
+    margin-bottom: 14px;
+    text-shadow: 0 0 20px rgba(56, 189, 248, 0.5);
+  }
+  .title-main {
+    font-family: 'Inter Display', 'Inter', sans-serif;
+    font-size: 68px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: #F8FAFC;
+    text-shadow: 0 4px 30px rgba(14, 165, 233, 0.35), 0 0 60px rgba(56, 189, 248, 0.22);
+  }
+  .title-subtitle {
+    margin-top: 10px;
+    font-size: 25px;
+    font-weight: 500;
+    letter-spacing: 0.015em;
+    color: #CBD5E1;
+    text-shadow: 0 2px 18px rgba(14, 165, 233, 0.22);
+  }
+  .title-rule {
+    width: 260px;
+    height: 3px;
+    margin: 22px auto 0;
+    border-radius: 2px;
+    background: linear-gradient(90deg, rgba(56,189,248,0) 0%, #38BDF8 30%, #34D399 55%, #FB923C 80%, rgba(251,146,60,0) 100%);
+  }
+
+  /* 3D-tracked floating labels */
+  .label-3d {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    white-space: nowrap;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  .side-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 22px;
+    border-radius: 12px;
+    background: rgba(7, 15, 32, 0.88);
+    border: 1.5px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .side-pill .dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .side-pill.blue { border-color: rgba(56, 189, 248, 0.75); color: #E0F2FE; box-shadow: 0 0 24px rgba(56, 189, 248, 0.25); }
+  .side-pill.blue .dot { background: #38BDF8; box-shadow: 0 0 12px #38BDF8; }
+  .side-pill.green { border-color: rgba(52, 211, 153, 0.75); color: #D1FAE5; box-shadow: 0 0 24px rgba(52, 211, 153, 0.25); }
+  .side-pill.green .dot { background: #34D399; box-shadow: 0 0 12px #34D399; }
+  .side-pill.orange { border-color: rgba(251, 146, 60, 0.8); color: #FFEDD5; box-shadow: 0 0 24px rgba(251, 146, 60, 0.28); }
+  .side-pill.orange .dot { background: #FB923C; box-shadow: 0 0 12px #FB923C; }
+
+  .angle-badge {
+    padding: 6px 14px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1.5px solid rgba(250, 204, 21, 0.8);
+    color: #FEF08A;
+    font-size: 22px;
+    font-weight: 700;
+    box-shadow: 0 0 18px rgba(250, 204, 21, 0.28);
+  }
+
+  /* Square area labels */
+  .sq-card {
+    padding: 12px 22px;
+    border-radius: 14px;
+    background: rgba(6, 13, 28, 0.9);
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    text-align: center;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  }
+  .sq-card .sq-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .sq-card .sq-math {
+    font-size: 26px;
+    font-weight: 800;
+    color: #F8FAFC;
+  }
+  .sq-card.blue { border-color: rgba(56, 189, 248, 0.78); box-shadow: 0 0 28px rgba(56, 189, 248, 0.25); }
+  .sq-card.blue .sq-title { color: #38BDF8; }
+  .sq-card.green { border-color: rgba(52, 211, 153, 0.78); box-shadow: 0 0 28px rgba(52, 211, 153, 0.25); }
+  .sq-card.green .sq-title { color: #34D399; }
+  .sq-card.orange { border-color: rgba(251, 146, 60, 0.82); box-shadow: 0 0 28px rgba(251, 146, 60, 0.3); }
+  .sq-card.orange .sq-title { color: #FB923C; }
+
+  /* Bottom documentary caption card */
+  #caption-bar {
+    position: absolute;
+    bottom: 60px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    opacity: 0;
+    padding: 20px 42px;
+    border-radius: 16px;
+    background: rgba(6, 14, 30, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+    text-align: center;
+    max-width: 1320px;
+  }
+  #caption-text {
+    font-size: 30px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: #E2E8F0;
+    letter-spacing: 0.01em;
+  }
+  .hl-blue { color: #38BDF8; font-weight: 700; }
+  .hl-green { color: #34D399; font-weight: 700; }
+  .hl-orange { color: #FB923C; font-weight: 700; }
+  .hl-gold { color: #FDE047; font-weight: 700; }
+
+  /* Scene 4: Top-left Area Relationship HUD */
+  #scene4-hud {
+    position: absolute;
+    top: 56px;
+    left: 64px;
+    opacity: 0;
+    transform: translateY(-12px);
+    padding: 24px 36px;
+    border-radius: 18px;
+    background: rgba(6, 14, 30, 0.9);
+    border: 1.5px solid rgba(148, 163, 184, 0.26);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  }
+  .hud-eyebrow {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #94A3B8;
+    margin-bottom: 10px;
+  }
+  .hud-eq {
+    font-family: 'Inter Display', 'Inter', sans-serif;
+    font-size: 54px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .hud-sub {
+    margin-top: 8px;
+    font-size: 20px;
+    color: #CBD5E1;
+    font-weight: 500;
+  }
+
+  /* Scene 5: Theorem Reveal Panel (Right Side - clean separation from 3D geometry) */
+  #scene5-panel {
+    position: absolute;
+    top: 150px;
+    right: 84px;
+    width: 650px;
+    opacity: 0;
+  }
+  .theorem-tag {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: #60A5FA;
+    margin-bottom: 16px;
+    opacity: 0;
+  }
+  .theorem-formula {
+    font-family: 'Inter Display', 'Inter', sans-serif;
+    font-size: 104px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 1.1;
+    margin-bottom: 32px;
+    opacity: 0;
+    transform: translateY(20px);
+    text-shadow: 0 0 42px rgba(56, 189, 248, 0.34);
+  }
+  .theorem-formula sup, .step-line sup {
+    font-size: 0.56em;
+    vertical-align: super;
+    margin-left: 2px;
+  }
+  .step-box {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 26px 32px;
+    border-radius: 18px;
+    background: rgba(8, 17, 36, 0.88);
+    border: 1.5px solid rgba(148, 163, 184, 0.24);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    opacity: 0;
+  }
+  .step-line {
+    font-family: 'Inter Display', 'Inter', sans-serif;
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  .step-divider {
+    height: 1px;
+    background: rgba(148, 163, 184, 0.2);
+  }
+
+  /* Final bottom banner in Scene 5 */
+  #final-statement {
+    position: absolute;
+    bottom: 50px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    width: 1740px;
+    text-align: center;
+    opacity: 0;
+    padding: 20px 44px;
+    border-radius: 16px;
+    background: rgba(5, 12, 26, 0.92);
+    border: 1.5px solid rgba(96, 165, 250, 0.38);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65), 0 0 36px rgba(56, 189, 248, 0.15);
+  }
+  #final-statement p {
+    font-family: 'Inter Display', 'Inter', sans-serif;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: #F8FAFC;
+    text-shadow: 0 0 20px rgba(56, 189, 248, 0.25);
+  }
+
+  #scene-chip {
+    position: absolute;
+    top: 38px;
+    right: 52px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(148, 163, 184, 0.75);
+    opacity: 0;
+  }
+</style>
+</head>
+<body>
+<div id="webgl-container"></div>
+<div id="vignette"></div>
+
+<div id="ui-layer">
+  <div id="scene-chip">GEOMETRY &bull; RIGHT TRIANGLES</div>
+
+  <!-- Scene 1 Title -->
+  <div id="main-title-wrap">
+    <div class="title-eyebrow">Geometric Proof in 3D</div>
+    <div class="title-main">THE PYTHAGOREAN THEOREM</div>
+    <div class="title-subtitle">Why do the two smaller squares add up to the largest?</div>
+    <div class="title-rule"></div>
+  </div>
+
+  <!-- 3D Projected Side Labels -->
+  <div id="lbl-a" class="label-3d">
+    <div class="side-pill blue"><span class="dot"></span><span>a = 3 cm</span></div>
+  </div>
+  <div id="lbl-b" class="label-3d">
+    <div class="side-pill green"><span class="dot"></span><span>b = 4 cm</span></div>
+  </div>
+  <div id="lbl-c" class="label-3d">
+    <div class="side-pill orange"><span class="dot"></span><span>c = 5 cm</span></div>
+  </div>
+  <div id="lbl-90" class="label-3d">
+    <div class="angle-badge">90&deg;</div>
+  </div>
+
+  <!-- 3D Projected Square Labels -->
+  <div id="lbl-sqA" class="label-3d">
+    <div class="sq-card blue">
+      <div class="sq-title">Square A</div>
+      <div class="sq-math">3 &times; 3 = 9 cm&sup2;</div>
+    </div>
+  </div>
+  <div id="lbl-sqB" class="label-3d">
+    <div class="sq-card green">
+      <div class="sq-title">Square B</div>
+      <div class="sq-math">4 &times; 4 = 16 cm&sup2;</div>
+    </div>
+  </div>
+  <div id="lbl-sqC" class="label-3d">
+    <div class="sq-card orange">
+      <div class="sq-title">Square C</div>
+      <div class="sq-math">5 &times; 5 = 25 cm&sup2;</div>
+    </div>
+  </div>
+
+  <!-- Documentary Caption Bar -->
+  <div id="caption-bar">
+    <div id="caption-text">
+      The <span class="hl-orange">hypotenuse (c)</span> is always the longest side of a right-angled triangle, directly opposite the <span class="hl-gold">90&deg;</span> angle.
+    </div>
+  </div>
+
+  <!-- Scene 4 Area Demonstration HUD -->
+  <div id="scene4-hud">
+    <div class="hud-eyebrow">Unit Area Verification (1 cm&sup2; Blocks)</div>
+    <div class="hud-eq">
+      <span class="hl-blue" id="hud-a">9</span>
+      <span style="color:#94A3B8">+</span>
+      <span class="hl-green" id="hud-b">16</span>
+      <span style="color:#94A3B8">=</span>
+      <span class="hl-orange" id="hud-c">?</span>
+    </div>
+    <div class="hud-sub" id="hud-sub">Combined area of the two smaller squares</div>
+  </div>
+
+  <!-- Scene 5 Theorem Reveal -->
+  <div id="scene5-panel">
+    <div class="theorem-tag" id="s5-tag">The Pythagorean Theorem</div>
+    <div class="theorem-formula" id="s5-formula">
+      <span class="hl-blue">a</span><sup>2</sup>
+      <span style="color:#CBD5E1"> + </span>
+      <span class="hl-green">b</span><sup>2</sup>
+      <span style="color:#CBD5E1"> = </span>
+      <span class="hl-orange">c</span><sup>2</sup>
+    </div>
+    <div class="step-box" id="s5-box">
+      <div class="step-line" id="s5-step1">
+        <span class="hl-blue">3</span><sup>2</sup>
+        <span style="color:#94A3B8"> + </span>
+        <span class="hl-green">4</span><sup>2</sup>
+        <span style="color:#94A3B8"> = </span>
+        <span class="hl-orange">5</span><sup>2</sup>
+      </div>
+      <div class="step-divider"></div>
+      <div class="step-line" id="s5-step2">
+        <span class="hl-blue">9</span>
+        <span style="color:#94A3B8"> + </span>
+        <span class="hl-green">16</span>
+        <span style="color:#94A3B8"> = </span>
+        <span class="hl-orange">25</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="final-statement">
+    <p>THE SUM OF THE SQUARES OF THE TWO SHORTER SIDES EQUALS THE SQUARE OF THE HYPOTENUSE.</p>
+  </div>
+</div>
+
+<script src="./node_modules/gsap/dist/gsap.min.js"></script>
+<script type="module">
+import * as THREE from './node_modules/three/build/three.module.js';
+
+const WIDTH = 1920;
+const HEIGHT = 1080;
+
+// =========================================================================
+// 1. RENDERER & SCENE SETUP
+// =========================================================================
+const container = document.getElementById('webgl-container');
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true
+});
+renderer.setSize(WIDTH, HEIGHT);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.18;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x040b18);
+scene.fog = new THREE.FogExp2(0x040b18, 0.02);
+
+// =========================================================================
+// 2. DUAL CAMERA SYSTEM (Smooth Perspective <-> Orthographic Blending)
+// =========================================================================
+const perspCam = new THREE.PerspectiveCamera(36, WIDTH / HEIGHT, 0.1, 200);
+const orthoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 200);
+const activeCam = new THREE.PerspectiveCamera(36, WIDTH / HEIGHT, 0.1, 200);
+
+const camState = {
+  px: 0.0, py: 9.5, pz: 15.5,
+  tx: -0.66, ty: 0.2, tz: 0.5,
+  fov: 36,
+  orthoBlend: 0.0
+};
+
+function updateCamera() {
+  const pos = new THREE.Vector3(camState.px, camState.py, camState.pz);
+  const tgt = new THREE.Vector3(camState.tx, camState.ty, camState.tz);
+  const dist = Math.max(0.5, pos.distanceTo(tgt));
+
+  perspCam.fov = camState.fov;
+  perspCam.aspect = WIDTH / HEIGHT;
+  perspCam.position.copy(pos);
+  perspCam.lookAt(tgt);
+  perspCam.updateProjectionMatrix();
+  perspCam.updateMatrixWorld();
+
+  const frustumH = 2.0 * dist * Math.tan(THREE.MathUtils.degToRad(camState.fov * 0.5));
+  const frustumW = frustumH * (WIDTH / HEIGHT);
+  orthoCam.left = -frustumW / 2;
+  orthoCam.right = frustumW / 2;
+  orthoCam.top = frustumH / 2;
+  orthoCam.bottom = -frustumH / 2;
+  orthoCam.position.copy(pos);
+  orthoCam.lookAt(tgt);
+  orthoCam.updateProjectionMatrix();
+  orthoCam.updateMatrixWorld();
+
+  activeCam.position.copy(pos);
+  activeCam.lookAt(tgt);
+  activeCam.updateMatrixWorld();
+
+  const b = camState.orthoBlend;
+  if (b <= 0.0001) {
+    activeCam.projectionMatrix.copy(perspCam.projectionMatrix);
+  } else if (b >= 0.9999) {
+    activeCam.projectionMatrix.copy(orthoCam.projectionMatrix);
+  } else {
+    for (let i = 0; i < 16; i++) {
+      activeCam.projectionMatrix.elements[i] =
+        perspCam.projectionMatrix.elements[i] * (1 - b) +
+        orthoCam.projectionMatrix.elements[i] * b;
+    }
+  }
+  activeCam.projectionMatrixInverse.copy(activeCam.projectionMatrix).invert();
+}
+
+// =========================================================================
+// 3. CINEMATIC LIGHTING
+// =========================================================================
+const hemiLight = new THREE.HemisphereLight(0x60a5fa, 0x060d1f, 0.78);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.25);
+keyLight.position.set(10, 18, 11);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.width = 1024;
+keyLight.shadow.mapSize.height = 1024;
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 45;
+keyLight.shadow.camera.left = -12;
+keyLight.shadow.camera.right = 12;
+keyLight.shadow.camera.top = 12;
+keyLight.shadow.camera.bottom = -12;
+keyLight.shadow.bias = -0.0005;
+keyLight.shadow.radius = 3.0;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.15);
+rimLight.position.set(-12, 8, -10);
+scene.add(rimLight);
+
+const warmFill = new THREE.PointLight(0xfb923c, 1.4, 24, 1.6);
+warmFill.position.set(4.5, 4.5, -3.5);
+scene.add(warmFill);
+
+const coolFill = new THREE.PointLight(0x38bdf8, 1.2, 24, 1.6);
+coolFill.position.set(-5.0, 4.0, 2.0);
+scene.add(coolFill);
+
+// =========================================================================
+// 4. DARK NAVY FLOOR + GLOWING MATHEMATICAL COORDINATE GRID
+// =========================================================================
+const floorGeo = new THREE.PlaneGeometry(90, 90);
+const floorMat = new THREE.MeshStandardMaterial({
+  color: 0x061022,
+  roughness: 0.34,
+  metalness: 0.42
+});
+const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+floorMesh.rotation.x = -Math.PI / 2;
+floorMesh.position.y = -0.01;
+floorMesh.receiveShadow = true;
+scene.add(floorMesh);
+
+const gridUniforms = {
+  uRevealRadius: { value: 0.0 },
+  uOpacity: { value: 0.0 }
+};
+
+const gridMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: gridUniforms,
+  vertexShader: `
+    varying vec3 vWorldPos;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uRevealRadius;
+    uniform float uOpacity;
+    varying vec3 vWorldPos;
+
+    float gridLine(vec2 coord, float scale, float thickness) {
+      vec2 g = abs(fract(coord * scale - 0.5) - 0.5) / (fwidth(coord * scale) + 0.0001);
+      float line = min(g.x, g.y);
+      return 1.0 - min(line / thickness, 1.0);
+    }
+
+    void main() {
+      vec2 p = vWorldPos.xz;
+      float dist = length(p);
+      float radialFade = smoothstep(28.0, 4.0, dist);
+      float reveal = smoothstep(uRevealRadius, uRevealRadius - 3.5, dist);
+
+      float minor = gridLine(p, 2.0, 1.0) * 0.16;
+      float major = gridLine(p, 1.0, 1.45) * 0.42;
+
+      float axisX = 1.0 - smoothstep(0.0, 0.035, abs(p.y));
+      float axisZ = 1.0 - smoothstep(0.0, 0.035, abs(p.x));
+      float axes = max(axisX, axisZ) * 0.35;
+
+      vec3 col = vec3(0.18, 0.56, 0.92) * (minor + major) + vec3(0.35, 0.78, 1.0) * axes;
+      float alpha = clamp((minor + major + axes), 0.0, 1.0) * radialFade * reveal * uOpacity;
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+
+const gridPlane = new THREE.Mesh(new THREE.PlaneGeometry(66, 66), gridMat);
+gridPlane.rotation.x = -Math.PI / 2;
+gridPlane.position.y = 0.004;
+scene.add(gridPlane);
+
+// =========================================================================
+// 5. GEOMETRICALLY EXACT 3-4-5 RIGHT TRIANGLE & THREE SQUARES
+// =========================================================================
+const COL_BLUE    = 0x38bdf8;
+const COL_BLUE_D  = 0x0369a1;
+const COL_GREEN   = 0x34d399;
+const COL_GREEN_D = 0x047857;
+const COL_ORANGE  = 0xfb923c;
+const COL_ORANGE_D= 0xc2410c;
+const COL_GOLD    = 0xfde047;
+
+const rootGroup = new THREE.Group();
+rootGroup.position.set(-2.0, 0, 1.5);
+scene.add(rootGroup);
+
+const HYP_ANGLE = -Math.atan2(3, 4);
+const SLAB_H = 0.22;
+const EDGE_H = 0.26;
+const EDGE_W = 0.11;
+
+// --- 5A. Triangle Interior Slab ---
+const triShape = new THREE.Shape();
+triShape.moveTo(0, 0);
+triShape.lineTo(4, 0);
+triShape.lineTo(0, 3);
+triShape.closePath();
+
+const triGeo = new THREE.ExtrudeGeometry(triShape, {
+  depth: 0.14,
+  bevelEnabled: true,
+  bevelThickness: 0.02,
+  bevelSize: 0.02,
+  bevelSegments: 3
+});
+triGeo.rotateX(-Math.PI / 2);
+
+const triFillMat = new THREE.MeshPhysicalMaterial({
+  color: 0x0f1f3d,
+  emissive: 0x0b1a36,
+  emissiveIntensity: 0.5,
+  roughness: 0.22,
+  metalness: 0.35,
+  transparent: true,
+  opacity: 0.0
+});
+const triFillMesh = new THREE.Mesh(triGeo, triFillMat);
+triFillMesh.position.y = 0.02;
+triFillMesh.castShadow = true;
+triFillMesh.receiveShadow = true;
+rootGroup.add(triFillMesh);
+
+// --- 5B. Three Color-Coded 3D Triangle Sides ---
+function createEdgeBar(length, colorHex, emissiveHex) {
+  const geo = new THREE.BoxGeometry(length, EDGE_H, EDGE_W);
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: emissiveHex,
+    emissiveIntensity: 0.55,
+    roughness: 0.22,
+    metalness: 0.45,
+    transparent: true,
+    opacity: 1.0
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return { mesh, mat };
+}
+
+const edgeAPivot = new THREE.Group();
+edgeAPivot.position.set(0, EDGE_H / 2 + 0.01, 0);
+const edgeAObj = createEdgeBar(3.0, COL_BLUE, 0x0ea5e9);
+edgeAObj.mesh.rotation.y = Math.PI / 2;
+edgeAObj.mesh.position.set(0, 0, -1.5);
+edgeAPivot.add(edgeAObj.mesh);
+edgeAPivot.scale.set(1, 0.001, 0.001);
+rootGroup.add(edgeAPivot);
+
+const edgeBPivot = new THREE.Group();
+edgeBPivot.position.set(0, EDGE_H / 2 + 0.01, 0);
+const edgeBObj = createEdgeBar(4.0, COL_GREEN, 0x10b981);
+edgeBObj.mesh.position.set(2.0, 0, 0);
+edgeBPivot.add(edgeBObj.mesh);
+edgeBPivot.scale.set(0.001, 0.001, 1);
+rootGroup.add(edgeBPivot);
+
+const edgeCPivot = new THREE.Group();
+edgeCPivot.position.set(0, EDGE_H / 2 + 0.01, -3.0);
+edgeCPivot.rotation.y = HYP_ANGLE;
+const edgeCObj = createEdgeBar(5.0, COL_ORANGE, 0xf97316);
+edgeCObj.mesh.position.set(2.5, 0, 0);
+edgeCPivot.add(edgeCObj.mesh);
+edgeCPivot.scale.set(0.001, 0.001, 1);
+rootGroup.add(edgeCPivot);
+
+const vertexMat = new THREE.MeshStandardMaterial({
+  color: 0xe2e8f0,
+  emissive: 0x94a3b8,
+  emissiveIntensity: 0.4,
+  roughness: 0.2,
+  metalness: 0.7,
+  transparent: true,
+  opacity: 0.0
+});
+const vertexGeo = new THREE.CylinderGeometry(0.09, 0.09, EDGE_H + 0.03, 24);
+[[0, 0], [0, -3], [4, 0]].forEach(([vx, vz]) => {
+  const m = new THREE.Mesh(vertexGeo, vertexMat);
+  m.position.set(vx, EDGE_H / 2 + 0.01, vz);
+  m.castShadow = true;
+  rootGroup.add(m);
+});
+
+// --- 5C. 90-Degree Right-Angle Marker ---
+const rightAngleGroup = new THREE.Group();
+rightAngleGroup.position.set(0, 0.18, 0);
+const raSize = 0.52;
+const raMat = new THREE.MeshStandardMaterial({
+  color: COL_GOLD,
+  emissive: 0xfacc15,
+  emissiveIntensity: 0.85,
+  roughness: 0.2,
+  metalness: 0.3,
+  transparent: true,
+  opacity: 0.0
+});
+const raBar1 = new THREE.Mesh(new THREE.BoxGeometry(raSize, 0.05, 0.055), raMat);
+raBar1.position.set(raSize / 2, 0, -raSize);
+const raBar2 = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.05, raSize), raMat);
+raBar2.position.set(raSize, 0, -raSize / 2);
+const raFillMat = new THREE.MeshBasicMaterial({
+  color: COL_GOLD,
+  transparent: true,
+  opacity: 0.0,
+  side: THREE.DoubleSide
+});
+const raFill = new THREE.Mesh(new THREE.PlaneGeometry(raSize, raSize), raFillMat);
+raFill.rotation.x = -Math.PI / 2;
+raFill.position.set(raSize / 2, -0.01, -raSize / 2);
+rightAngleGroup.add(raBar1, raBar2, raFill);
+rootGroup.add(rightAngleGroup);
+
+// --- 5D. Three Geometrically Attached Squares ---
+function createGeometricSquare(n, colorHex, darkHex) {
+  const group = new THREE.Group();
+
+  const slabGeo = new THREE.BoxGeometry(n - 0.04, SLAB_H, n - 0.04);
+  const slabMat = new THREE.MeshPhysicalMaterial({
+    color: darkHex,
+    emissive: colorHex,
+    emissiveIntensity: 0.22,
+    roughness: 0.24,
+    metalness: 0.32,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.18,
+    transparent: true,
+    opacity: 0.86
+  });
+  const slab = new THREE.Mesh(slabGeo, slabMat);
+  slab.position.y = SLAB_H / 2;
+  slab.castShadow = true;
+  slab.receiveShadow = true;
+  group.add(slab);
+
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: colorHex,
+    emissiveIntensity: 0.65,
+    roughness: 0.2,
+    metalness: 0.55
+  });
+  const ft = 0.065;
+  const fh = SLAB_H + 0.045;
+  const half = n / 2;
+
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(n, fh, ft), frameMat);
+  topBar.position.set(0, fh / 2, -half + ft / 2);
+  const botBar = new THREE.Mesh(new THREE.BoxGeometry(n, fh, ft), frameMat);
+  botBar.position.set(0, fh / 2, half - ft / 2);
+  const leftBar = new THREE.Mesh(new THREE.BoxGeometry(ft, fh, n), frameMat);
+  leftBar.position.set(-half + ft / 2, fh / 2, 0);
+  const rightBar = new THREE.Mesh(new THREE.BoxGeometry(ft, fh, n), frameMat);
+  rightBar.position.set(half - ft / 2, fh / 2, 0);
+  [topBar, botBar, leftBar, rightBar].forEach(b => {
+    b.castShadow = true;
+    group.add(b);
+  });
+
+  const linePts = [];
+  const ly = SLAB_H + 0.008;
+  for (let i = 1; i < n; i++) {
+    const offset = -half + i;
+    linePts.push(new THREE.Vector3(offset, ly, -half + 0.04));
+    linePts.push(new THREE.Vector3(offset, ly, half - 0.04));
+    linePts.push(new THREE.Vector3(-half + 0.04, ly, offset));
+    linePts.push(new THREE.Vector3(half - 0.04, ly, offset));
+  }
+  const gridGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+  const gridLineMat = new THREE.LineBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.45
+  });
+  const internalGrid = new THREE.LineSegments(gridGeo, gridLineMat);
+  group.add(internalGrid);
+
+  return { group, slab, slabMat, frameMat, gridLineMat };
+}
+
+const sqAPivot = new THREE.Group();
+sqAPivot.position.set(0, 0, -1.5);
+const sqA = createGeometricSquare(3, COL_BLUE, COL_BLUE_D);
+sqA.group.position.set(-1.5, 0, 0);
+sqAPivot.add(sqA.group);
+sqAPivot.scale.set(0.0001, 1, 1);
+sqAPivot.visible = false;
+rootGroup.add(sqAPivot);
+
+const sqBPivot = new THREE.Group();
+sqBPivot.position.set(2.0, 0, 0);
+const sqB = createGeometricSquare(4, COL_GREEN, COL_GREEN_D);
+sqB.group.position.set(0, 0, 2.0);
+sqBPivot.add(sqB.group);
+sqBPivot.scale.set(1, 1, 0.0001);
+sqBPivot.visible = false;
+rootGroup.add(sqBPivot);
+
+const sqCPivot = new THREE.Group();
+sqCPivot.position.set(2.0, 0, -1.5);
+sqCPivot.rotation.y = HYP_ANGLE;
+const sqC = createGeometricSquare(5, COL_ORANGE, COL_ORANGE_D);
+sqC.group.position.set(0, 0, -2.5);
+sqCPivot.add(sqC.group);
+sqCPivot.scale.set(1, 1, 0.0001);
+sqCPivot.visible = false;
+rootGroup.add(sqCPivot);
+
+// =========================================================================
+// 6. INDIVIDUAL 3D CUBIC BLOCKS FOR SCENE 4 (9 Blue + 16 Green = 25)
+// =========================================================================
+const CUBE_SIZE = 0.88;
+const CUBE_H = 0.34;
+
+const cubeShape = new THREE.Shape();
+const cs = CUBE_SIZE / 2 - 0.05;
+const r = 0.05;
+cubeShape.moveTo(-cs, -cs - r);
+cubeShape.lineTo(cs, -cs - r);
+cubeShape.quadraticCurveTo(cs + r, -cs - r, cs + r, -cs);
+cubeShape.lineTo(cs + r, cs);
+cubeShape.quadraticCurveTo(cs + r, cs + r, cs, cs + r);
+cubeShape.lineTo(-cs, cs + r);
+cubeShape.quadraticCurveTo(-cs - r, cs + r, -cs - r, cs);
+cubeShape.lineTo(-cs - r, -cs);
+cubeShape.quadraticCurveTo(-cs - r, -cs - r, -cs, -cs - r);
+
+const unitCubeGeo = new THREE.ExtrudeGeometry(cubeShape, {
+  depth: CUBE_H - 0.06,
+  bevelEnabled: true,
+  bevelThickness: 0.03,
+  bevelSize: 0.03,
+  bevelSegments: 2
+});
+unitCubeGeo.rotateX(-Math.PI / 2);
+unitCubeGeo.translate(0, 0.03, 0);
+
+function slotInSquareC(i, j) {
+  return {
+    x: (i + 0.5) * 0.8 + (j + 0.5) * 0.6,
+    z: -3.0 + (i + 0.5) * 0.6 + (j + 0.5) * (-0.8)
+  };
+}
+
+const greenCubes = [];
+const greenCubeMat = new THREE.MeshPhysicalMaterial({
+  color: 0x10b981,
+  emissive: 0x059669,
+  emissiveIntensity: 0.35,
+  roughness: 0.18,
+  metalness: 0.28,
+  clearcoat: 0.8,
+  clearcoatRoughness: 0.12,
+  transparent: true,
+  opacity: 1.0
+});
+
+for (let gz = 0; gz < 4; gz++) {
+  for (let gx = 0; gx < 4; gx++) {
+    const mesh = new THREE.Mesh(unitCubeGeo, greenCubeMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const sx = gx + 0.5;
+    const sz = gz + 0.5;
+    const target = slotInSquareC(gx, gz);
+    mesh.position.set(sx, 0.02, sz);
+    mesh.scale.set(0.001, 0.001, 0.001);
+    mesh.visible = false;
+    rootGroup.add(mesh);
+    greenCubes.push({
+      mesh,
+      sx, sz,
+      tx: target.x, tz: target.z,
+      progress: 0,
+      arcH: 1.8 + ((gx + gz) % 3) * 0.35
+    });
+  }
+}
+
+const blueCubes = [];
+const blueCubeMat = new THREE.MeshPhysicalMaterial({
+  color: 0x0ea5e9,
+  emissive: 0x0284c7,
+  emissiveIntensity: 0.4,
+  roughness: 0.18,
+  metalness: 0.28,
+  clearcoat: 0.8,
+  clearcoatRoughness: 0.12,
+  transparent: true,
+  opacity: 1.0
+});
+
+const blueTargetSlots = [
+  [4, 0], [4, 1], [4, 2], [4, 3], [4, 4],
+  [3, 4], [2, 4], [1, 4], [0, 4]
+];
+
+let bIdx = 0;
+for (let bz = 0; bz < 3; bz++) {
+  for (let bx = 0; bx < 3; bx++) {
+    const mesh = new THREE.Mesh(unitCubeGeo, blueCubeMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const sx = -3.0 + bx + 0.5;
+    const sz = -3.0 + bz + 0.5;
+    const [ti, tj] = blueTargetSlots[bIdx++];
+    const target = slotInSquareC(ti, tj);
+    mesh.position.set(sx, 0.02, sz);
+    mesh.scale.set(0.001, 0.001, 0.001);
+    mesh.visible = false;
+    rootGroup.add(mesh);
+    blueCubes.push({
+      mesh,
+      sx, sz,
+      tx: target.x, tz: target.z,
+      progress: 0,
+      arcH: 2.3 + ((bx + bz) % 3) * 0.35
+    });
+  }
+}
+
+function updateCubePositions() {
+  const baseY = 0.06;
+  for (const c of greenCubes) {
+    const p = c.progress;
+    c.mesh.position.x = c.sx + (c.tx - c.sx) * p;
+    c.mesh.position.z = c.sz + (c.tz - c.sz) * p;
+    c.mesh.position.y = baseY + Math.sin(p * Math.PI) * c.arcH;
+    c.mesh.rotation.y = HYP_ANGLE * p;
+  }
+  for (const c of blueCubes) {
+    const p = c.progress;
+    c.mesh.position.x = c.sx + (c.tx - c.sx) * p;
+    c.mesh.position.z = c.sz + (c.tz - c.sz) * p;
+    c.mesh.position.y = baseY + Math.sin(p * Math.PI) * c.arcH;
+    c.mesh.rotation.y = HYP_ANGLE * p;
+  }
+}
+
+// =========================================================================
+// 7. 3D-TO-2D SCREEN PROJECTION FOR MATHEMATICAL LABELS
+// =========================================================================
+const labelAnchors = [
+  { id: 'lbl-a',   local: new THREE.Vector3(-0.72, 0.45, -1.5),  offsetPx: [0, 0] },
+  { id: 'lbl-b',   local: new THREE.Vector3(2.0,   0.45,  0.65), offsetPx: [0, 0] },
+  { id: 'lbl-c',   local: new THREE.Vector3(2.48,  0.45, -2.05), offsetPx: [0, 0] },
+  { id: 'lbl-90',  local: new THREE.Vector3(0.42,  0.55, -0.42), offsetPx: [0, 0] },
+  { id: 'lbl-sqA', local: new THREE.Vector3(-1.5,  0.55, -1.5),  offsetPx: [0, 0] },
+  { id: 'lbl-sqB', local: new THREE.Vector3(2.0,   0.55,  2.0),  offsetPx: [0, 0] },
+  { id: 'lbl-sqC', local: new THREE.Vector3(3.5,   0.55, -3.5),  offsetPx: [0, 0] }
+];
+
+const _projVec = new THREE.Vector3();
+function updateProjectedLabels() {
+  rootGroup.updateMatrixWorld();
+  for (const item of labelAnchors) {
+    const el = document.getElementById(item.id);
+    if (!el) continue;
+    _projVec.copy(item.local).applyMatrix4(rootGroup.matrixWorld);
+    _projVec.project(activeCam);
+    const sx = (_projVec.x * 0.5 + 0.5) * WIDTH + item.offsetPx[0];
+    const sy = (-_projVec.y * 0.5 + 0.5) * HEIGHT + item.offsetPx[1];
+    el.style.left = `${sx.toFixed(1)}px`;
+    el.style.top = `${sy.toFixed(1)}px`;
+  }
+}
+
+// =========================================================================
+// 8. MASTER GSAP TIMELINE (55.0 SECONDS TOTAL)
+// =========================================================================
+const hudState = { count: 0 };
+const hudCEl = document.getElementById('hud-c');
+const hudSubEl = document.getElementById('hud-sub');
+
+function updateHudCount() {
+  const val = Math.round(hudState.count);
+  hudCEl.textContent = val === 0 ? '?' : String(val);
+  if (val === 0) {
+    hudSubEl.textContent = '9 blue unit cubes + 16 green unit cubes';
+  } else if (val < 25) {
+    hudSubEl.textContent = `Filling Square C: ${val} of 25 cm²`;
+  } else {
+    hudSubEl.textContent = 'Exact match: 9 cm² + 16 cm² = 25 cm²';
+  }
+}
+
+const masterTl = gsap.timeline({ paused: true });
+
+// -------------------------------------------------------------------------
+// SCENE 1: INTRODUCTION (0.0s – 7.0s)
+// -------------------------------------------------------------------------
+masterTl.to(gridUniforms.uOpacity, { value: 1.0, duration: 2.0, ease: 'power2.out' }, 0.0);
+masterTl.to(gridUniforms.uRevealRadius, { value: 28.0, duration: 3.2, ease: 'power2.out' }, 0.0);
+masterTl.to('#scene-chip', { opacity: 1, duration: 1.2, ease: 'power2.out' }, 0.6);
+
+masterTl.to(camState, {
+  px: 0.4, py: 6.2, pz: 8.6,
+  tx: -0.66, ty: 0.15, tz: 0.5,
+  duration: 7.0,
+  ease: 'power2.inOut'
+}, 0.0);
+
+masterTl.to(edgeAPivot.scale, { y: 1, z: 1, duration: 1.2, ease: 'power3.out' }, 1.4);
+masterTl.to(edgeBPivot.scale, { x: 1, y: 1, duration: 1.2, ease: 'power3.out' }, 2.0);
+masterTl.to(edgeCPivot.scale, { x: 1, y: 1, duration: 1.3, ease: 'power3.out' }, 2.6);
+masterTl.to(vertexMat, { opacity: 1.0, duration: 0.8, ease: 'power2.out' }, 2.8);
+masterTl.to(triFillMat, { opacity: 0.88, duration: 1.4, ease: 'power2.out' }, 3.2);
+
+// Early title hook: give viewers an immediate reason to keep watching.
+masterTl.to('#main-title-wrap', { opacity: 1, y: 0, duration: 0.9, ease: 'power3.out' }, 0.35);
+masterTl.to('#main-title-wrap', { opacity: 0, y: -16, duration: 0.8, ease: 'power2.in' }, 5.7);
+
+// -------------------------------------------------------------------------
+// SCENE 2: INTRODUCE THE TRIANGLE (7.0s – 15.0s)
+// -------------------------------------------------------------------------
+masterTl.to(camState, {
+  px: 5.8, py: 6.6, pz: 6.8,
+  tx: -0.5, ty: 0.1, tz: 0.45,
+  fov: 32,
+  duration: 2.2,
+  ease: 'power2.inOut'
+}, 7.0);
+
+masterTl.to('#lbl-a', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 8.6);
+masterTl.to('#lbl-b', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 9.2);
+masterTl.to('#lbl-c', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 9.8);
+
+masterTl.to(raMat, { opacity: 1.0, duration: 0.7, ease: 'power2.out' }, 10.2);
+masterTl.to(raFillMat, { opacity: 0.25, duration: 0.7, ease: 'power2.out' }, 10.2);
+masterTl.to('#lbl-90', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 10.5);
+
+masterTl.to(edgeCObj.mat, { emissiveIntensity: 1.5, duration: 0.8, ease: 'sine.inOut', yoyo: true, repeat: 3 }, 11.2);
+masterTl.to('#caption-bar', { opacity: 1, y: 0, duration: 0.9, ease: 'power3.out' }, 11.2);
+masterTl.to('#caption-bar', { opacity: 0, y: 14, duration: 0.7, ease: 'power2.in' }, 14.3);
+
+masterTl.to(camState, {
+  px: 4.5, py: 7.4, pz: 7.8,
+  duration: 5.8,
+  ease: 'sine.inOut'
+}, 9.2);
+
+// -------------------------------------------------------------------------
+// SCENE 3: CONSTRUCT THREE SQUARES (15.0s – 30.0s)
+// -------------------------------------------------------------------------
+masterTl.to(camState, {
+  px: 1.5, py: 14.4, pz: 12.8,
+  tx: 0.0, ty: 0.1, tz: 0.2,
+  fov: 35,
+  duration: 2.0,
+  ease: 'power2.inOut'
+}, 15.0);
+
+masterTl.to(['#lbl-a', '#lbl-b', '#lbl-c', '#lbl-90'], { opacity: 0, duration: 0.6, ease: 'power2.in' }, 15.4);
+
+masterTl.set(sqAPivot, { visible: true }, 16.5);
+masterTl.to(sqAPivot.scale, { x: 1.0, duration: 1.8, ease: 'power3.inOut' }, 16.5);
+masterTl.to('#lbl-sqA', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 18.0);
+
+masterTl.set(sqBPivot, { visible: true }, 19.5);
+masterTl.to(sqBPivot.scale, { z: 1.0, duration: 1.8, ease: 'power3.inOut' }, 19.5);
+masterTl.to('#lbl-sqB', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 21.0);
+
+masterTl.set(sqCPivot, { visible: true }, 22.5);
+masterTl.to(sqCPivot.scale, { z: 1.0, duration: 1.9, ease: 'power3.inOut' }, 22.5);
+masterTl.to('#lbl-sqC', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 24.1);
+
+masterTl.to(camState, {
+  px: 9.8, py: 7.6, pz: 10.8,
+  tx: 0.0, ty: 0.15, tz: 0.0,
+  duration: 2.4,
+  ease: 'power2.inOut'
+}, 25.5);
+masterTl.to(camState, {
+  px: -4.2, py: 9.0, pz: 12.8,
+  tx: 0.0, ty: 0.15, tz: 0.0,
+  duration: 2.1,
+  ease: 'power2.inOut'
+}, 27.9);
+
+// -------------------------------------------------------------------------
+// SCENE 4: DEMONSTRATE THE MATHEMATICAL RELATIONSHIP (30.0s – 43.0s)
+// -------------------------------------------------------------------------
+// Generous Orthographic framing so all 3 squares have clean margins on all sides
+masterTl.to(camState, {
+  px: -0.2, py: 19.2, pz: 7.8,
+  tx: -0.35, ty: 0.15, tz: 0.35,
+  fov: 35,
+  orthoBlend: 1.0,
+  duration: 2.0,
+  ease: 'power2.inOut'
+}, 30.0);
+
+masterTl.to(['#lbl-sqA', '#lbl-sqB', '#lbl-sqC'], { opacity: 0, duration: 0.6, ease: 'power2.in' }, 30.2);
+
+masterTl.to(sqC.slabMat, { opacity: 0.22, emissiveIntensity: 0.12, duration: 1.0, ease: 'power2.out' }, 30.8);
+masterTl.to(sqC.gridLineMat, { opacity: 0.78, duration: 1.0, ease: 'power2.out' }, 30.8);
+masterTl.to('#scene4-hud', { opacity: 1, y: 0, duration: 0.8, ease: 'power3.out' }, 31.2);
+
+blueCubes.forEach((c, idx) => {
+  const t = 31.8 + idx * 0.07;
+  masterTl.set(c.mesh, { visible: true }, t);
+  masterTl.to(c.mesh.scale, { x: 1, y: 1, z: 1, duration: 0.45, ease: 'back.out(1.4)' }, t);
+});
+greenCubes.forEach((c, idx) => {
+  const t = 32.1 + idx * 0.055;
+  masterTl.set(c.mesh, { visible: true }, t);
+  masterTl.to(c.mesh.scale, { x: 1, y: 1, z: 1, duration: 0.45, ease: 'back.out(1.4)' }, t);
+});
+
+masterTl.to([sqA.slabMat, sqB.slabMat], { opacity: 0.35, duration: 0.8, ease: 'power2.out' }, 32.8);
+
+greenCubes.forEach((c, idx) => {
+  const t = 33.8 + idx * 0.13;
+  masterTl.to(c, { progress: 1.0, duration: 1.45, ease: 'power2.inOut' }, t);
+});
+masterTl.to(hudState, { count: 16, duration: 2.8, ease: 'power1.inOut' }, 34.6);
+
+blueCubes.forEach((c, idx) => {
+  const t = 37.5 + idx * 0.19;
+  masterTl.to(c, { progress: 1.0, duration: 1.5, ease: 'power2.inOut' }, t);
+});
+masterTl.to(hudState, { count: 25, duration: 2.3, ease: 'power1.inOut' }, 38.4);
+
+masterTl.to(sqC.frameMat, { emissiveIntensity: 1.65, duration: 0.6, ease: 'sine.inOut', yoyo: true, repeat: 1 }, 41.0);
+masterTl.to(sqC.slabMat, { opacity: 0.65, emissiveIntensity: 0.35, duration: 0.9, ease: 'power2.out' }, 41.2);
+masterTl.to('#scene4-hud', { opacity: 0, y: -12, duration: 0.7, ease: 'power2.in' }, 42.4);
+
+// -------------------------------------------------------------------------
+// SCENE 5: REVEAL THE THEOREM (43.0s – 55.0s)
+// -------------------------------------------------------------------------
+// Cleanly frame the 3-square hero model on the LEFT with generous clearance
+// above the bottom statement banner and left of the right-side equation panel
+masterTl.to(camState, {
+  px: 4.1, py: 14.5, pz: 16.2,
+  tx: 3.15, ty: 0.15, tz: 0.75,
+  fov: 36,
+  orthoBlend: 0.0,
+  duration: 2.4,
+  ease: 'power2.inOut'
+}, 43.0);
+
+// Smoothly dissolve the 25 cubes into Square C so all 3 squares shine in
+// their pure Blue / Green / Orange color coding matching a² + b² = c²!
+masterTl.to([greenCubeMat, blueCubeMat], { opacity: 0.0, duration: 1.4, ease: 'power2.inOut' }, 43.3);
+[...greenCubes, ...blueCubes].forEach(c => {
+  masterTl.set(c.mesh, { visible: false }, 44.8);
+});
+masterTl.to([sqA.slabMat, sqB.slabMat, sqC.slabMat], {
+  opacity: 0.88,
+  emissiveIntensity: 0.28,
+  duration: 1.4,
+  ease: 'power2.out'
+}, 43.5);
+
+// Reveal Theorem Typography
+masterTl.to('#scene5-panel', { opacity: 1, duration: 0.1 }, 45.0);
+masterTl.to('#s5-tag', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 45.2);
+masterTl.to('#s5-formula', { opacity: 1, y: 0, duration: 1.1, ease: 'power3.out' }, 45.6);
+
+masterTl.to('#s5-box', { opacity: 1, duration: 0.8, ease: 'power2.out' }, 47.4);
+masterTl.to('#s5-step1', { opacity: 1, x: 0, duration: 0.85, ease: 'power3.out' }, 47.7);
+masterTl.to('#s5-step2', { opacity: 1, x: 0, duration: 0.85, ease: 'power3.out' }, 49.0);
+
+masterTl.to('#final-statement', { opacity: 1, y: 0, duration: 1.1, ease: 'power3.out' }, 50.6);
+
+// Gentle cinematic drift to the end of the 55s video
+masterTl.to(camState, {
+  px: 5.0, py: 13.8, pz: 15.6,
+  tx: 3.15, ty: 0.15, tz: 0.75,
+  duration: 9.5,
+  ease: 'sine.inOut'
+}, 45.5);
+
+// =========================================================================
+// 9. DETERMINISTIC FRAME SEEK API
+// =========================================================================
+window.renderAtTime = function(t) {
+  masterTl.seek(t, false);
+  updateCamera();
+  updateCubePositions();
+  updateHudCount();
+  updateProjectedLabels();
+  renderer.render(scene, activeCam);
+};
+
+window.renderAtTime(0.0);
+window.__SCENE_READY__ = true;
+</script>
+</body>
+</html>
