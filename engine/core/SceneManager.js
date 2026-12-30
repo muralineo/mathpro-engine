@@ -39,22 +39,27 @@ export class SceneManager {
 
     const ordered = [...(config.scenes || [])].sort((a, b) => a.start - b.start);
     const sceneEndsById = new Map(ordered.map((s) => [s.id, s.start + s.duration]));
+    const hasPersistent = ordered.some((s) =>
+      (s.components || []).some((c) => Boolean(c.props?.persist) || typeof c.props?.persistUntil === 'string')
+    );
 
-    this.persistentGroup = new THREE.Group();
-    this.persistentGroup.name = 'scene:persistent';
-    this.persistentGroup.visible = false;
-    this.rootScene.add(this.persistentGroup);
+    if (hasPersistent) {
+      this.persistentGroup = new THREE.Group();
+      this.persistentGroup.name = 'scene:persistent';
+      this.persistentGroup.visible = false;
+      this.rootScene.add(this.persistentGroup);
 
-    if (this.overlayRoot && this.documentRef && typeof this.documentRef.createElement === 'function') {
-      const pOverlay = this.documentRef.createElement('div');
-      pOverlay.className = 'mp-scene-overlay mp-persistent-overlay';
-      if (typeof pOverlay.setAttribute === 'function') {
-        pOverlay.setAttribute('data-scene-id', 'persistent');
+      if (this.overlayRoot && this.documentRef && typeof this.documentRef.createElement === 'function') {
+        const pOverlay = this.documentRef.createElement('div');
+        pOverlay.className = 'mp-scene-overlay mp-persistent-overlay';
+        if (typeof pOverlay.setAttribute === 'function') {
+          pOverlay.setAttribute('data-scene-id', 'persistent');
+        }
+        pOverlay.style.display = 'none';
+        pOverlay.style.opacity = '1';
+        this.overlayRoot.appendChild(pOverlay);
+        this.persistentOverlay = pOverlay;
       }
-      pOverlay.style.display = 'none';
-      pOverlay.style.opacity = '1';
-      this.overlayRoot.appendChild(pOverlay);
-      this.persistentOverlay = pOverlay;
     }
 
     ordered.forEach((sceneConfig, index) => {

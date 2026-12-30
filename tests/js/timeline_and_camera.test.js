@@ -27,6 +27,7 @@ const DEMO_CONFIG = JSON.parse(
 test('AnimationManager supports all built-in animation types', () => {
   const manager = new AnimationManager();
   const expected = [
+    'animate_counter',
     'draw_edges',
     'fade_down_in',
     'fade_down_out',
