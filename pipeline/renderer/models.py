@@ -68,6 +68,21 @@ class RenderSettings:
 
 
 @dataclass(frozen=True)
+class ConsoleDiagnostic:
+    """Classified browser console or runtime diagnostic entry."""
+
+    message: str
+    source: str  # "console" | "window_error"
+    level: str   # "SEVERE" | "WARNING" | "INFO" | etc.
+    category: str
+    fatal: bool
+    reason: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class WorkerTask:
     """Picklable work item passed to a rendering worker."""
 
@@ -83,6 +98,7 @@ class WorkerTask:
     quality: int
     timeout_seconds: float
     chrome_binary: Optional[str] = None
+    no_sandbox: bool = False
 
 
 @dataclass
@@ -97,6 +113,8 @@ class WorkerResult:
     failed_frame_indices: List[int] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     console_errors: List[str] = field(default_factory=list)
+    fatal_console_errors: List[str] = field(default_factory=list)
+    console_diagnostics: List[Dict[str, Any]] = field(default_factory=list)
     error: Optional[str] = None
     log_path: Optional[str] = None
 
@@ -145,6 +163,7 @@ class RenderManifest:
     failed_frame_indices: List[int] = field(default_factory=list)
     validation: Optional[Dict[str, Any]] = None
     workers: List[Dict[str, Any]] = field(default_factory=list)
+    console_diagnostics: List[Dict[str, Any]] = field(default_factory=list)
     git_commit_sha: Optional[str] = None
     error: Optional[str] = None
 

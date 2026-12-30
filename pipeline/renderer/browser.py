@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
 from pipeline.renderer.frame_scheduler import normalize_capture_format
+from pipeline.renderer.models import ConsoleDiagnostic
 
 
 class BrowserError(RuntimeError):
@@ -79,13 +81,199 @@ const done = arguments[arguments.length - 1];
 """
 
 
+_HARMLESS_RESOURCE_PATTERNS = (
+    "favicon.ico",
+    "apple-touch-icon",
+    ".map",
+)
+
+_WEBGL_ERROR_PATTERNS = (
+    "webgl",
+    "three.webglrenderer",
+    "context_lost_webgl",
+    "error creating webgl context",
+    "webgl context lost",
+    "gl_invalid_",
+    "shader compile",
+    "shader link",
+    "program link",
+)
+
+_JS_RUNTIME_ERROR_PATTERNS = (
+    "uncaught",
+    "unhandled promise rejection",
+    "unhandledrejection",
+    "typeerror",
+    "referenceerror",
+    "syntaxerror",
+    "rangeerror",
+    "urierror",
+    "evalerror",
+    "failed to resolve module specifier",
+    "failed to fetch dynamically imported module",
+    "script error",
+)
+
+_CRITICAL_RESOURCE_PATTERNS = (
+    ".js",
+    ".mjs",
+    ".json",
+    ".css",
+    "lesson.config",
+    "demo.config",
+    "/engine/",
+    "/node_modules/",
+    "err_connection_refused",
+    "err_connection_reset",
+    "err_name_not_resolved",
+    "err_failed",
+)
+
+_HTTP_5XX_RE = re.compile(r"\bstatus of 5\d\d\b", re.IGNORECASE)
+_HTTP_404_RE = re.compile(r"\bstatus of 404\b", re.IGNORECASE)
+_MAP_SUFFIX_RE = re.compile(r"\.map(?:[\s?#:'\"\-]|$)", re.IGNORECASE)
+
+
+def classify_console_message(
+    message: str,
+    *,
+    level: str = "SEVERE",
+    source: str = "console",
+) -> ConsoleDiagnostic:
+    """Classify a browser console or runtime error into fatal vs non-fatal diagnostics.
+
+    Policy:
+    - Errors reported via window.__SCENE_ERROR__ / window.__SCENE_ERRORS__ are fatal.
+    - Harmless resource noise (favicon.ico, apple-touch-icon, source maps) is non-fatal.
+    - WebGL initialization/context/shader failures are fatal even at WARNING level.
+    - JavaScript runtime exceptions and module execution errors are fatal.
+    - Resource load failures are fatal only for critical assets (JS/MJS/JSON/CSS,
+      lesson/demo configs, /engine/, /node_modules/) or network/5xx failures.
+      Non-critical 404 resources are recorded as non-fatal warnings.
+    """
+    text = str(message or "").strip()
+    norm_level = str(level or "").upper() or "UNKNOWN"
+    lower = text.lower()
+
+    if source == "window_error":
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="js_runtime_error",
+            fatal=True,
+            reason="Uncaught runtime or initialization error reported by page error handler.",
+        )
+
+    if (
+        "favicon.ico" in lower
+        or "apple-touch-icon" in lower
+        or bool(_MAP_SUFFIX_RE.search(lower))
+    ):
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="harmless_resource",
+            fatal=False,
+            reason="Harmless optional browser resource (favicon, touch icon, or source map).",
+        )
+
+    if any(pat in lower for pat in _WEBGL_ERROR_PATTERNS):
+        if any(
+            marker in lower
+            for marker in (
+                "error",
+                "lost",
+                "fail",
+                "invalid",
+                "unable",
+                "could not",
+                "cannot",
+                "not supported",
+            )
+        ):
+            return ConsoleDiagnostic(
+                message=text,
+                source=source,
+                level=norm_level,
+                category="webgl_error",
+                fatal=True,
+                reason="WebGL initialization, context, or shader error.",
+            )
+
+    if any(pat in lower for pat in _JS_RUNTIME_ERROR_PATTERNS):
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="js_runtime_error",
+            fatal=True,
+            reason="JavaScript runtime exception or module execution error.",
+        )
+
+    if "failed to load resource" in lower or "net::err_" in lower:
+        is_5xx = bool(_HTTP_5XX_RE.search(lower))
+        is_critical = is_5xx or any(pat in lower for pat in _CRITICAL_RESOURCE_PATTERNS)
+        if is_critical:
+            return ConsoleDiagnostic(
+                message=text,
+                source=source,
+                level=norm_level,
+                category="critical_module_error",
+                fatal=True,
+                reason="Failed to load critical script, stylesheet, config, or network resource.",
+            )
+        if _HTTP_404_RE.search(lower):
+            return ConsoleDiagnostic(
+                message=text,
+                source=source,
+                level=norm_level,
+                category="resource_warning",
+                fatal=False,
+                reason="Non-critical HTTP 404 resource warning.",
+            )
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="resource_warning",
+            fatal=False,
+            reason="Non-critical resource load warning.",
+        )
+
+    if norm_level == "SEVERE":
+        return ConsoleDiagnostic(
+            message=text,
+            source=source,
+            level=norm_level,
+            category="console_severe",
+            fatal=True,
+            reason="Unclassified SEVERE browser console error.",
+        )
+
+    return ConsoleDiagnostic(
+        message=text,
+        source=source,
+        level=norm_level,
+        category="console_warning",
+        fatal=False,
+        reason="Non-fatal browser console warning.",
+    )
+
+
 def build_chrome_options(
     width: int,
     height: int,
     *,
     chrome_binary: Optional[str] = None,
+    no_sandbox: bool = False,
 ) -> Any:
-    """Build hardened Headless Chrome options with WebGL/SwiftShader support."""
+    """Build hardened Headless Chrome options with WebGL/SwiftShader support.
+
+    The Chrome sandbox remains enabled by default. Pass ``no_sandbox=True`` only
+    in restricted container environments where Linux user namespaces are unavailable.
+    """
     from selenium.webdriver.chrome.options import Options
 
     options = Options()
@@ -93,7 +281,8 @@ def build_chrome_options(
         options.binary_location = chrome_binary
 
     options.add_argument("--headless=new")
-    options.add_argument("--no-sandbox")
+    if no_sandbox:
+        options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--use-gl=angle")
     options.add_argument("--use-angle=swiftshader")
@@ -114,10 +303,17 @@ def _default_driver_factory(
     width: int,
     height: int,
     chrome_binary: Optional[str] = None,
+    *,
+    no_sandbox: bool = False,
 ) -> Any:
     from selenium import webdriver
 
-    options = build_chrome_options(width, height, chrome_binary=chrome_binary)
+    options = build_chrome_options(
+        width,
+        height,
+        chrome_binary=chrome_binary,
+        no_sandbox=no_sandbox,
+    )
     return webdriver.Chrome(options=options)
 
 
@@ -131,6 +327,7 @@ class BrowserSession:
         *,
         timeout_seconds: float = 30.0,
         chrome_binary: Optional[str] = None,
+        no_sandbox: bool = False,
         driver_factory: Optional[Callable[[int, int, Optional[str]], Any]] = None,
         poll_interval: float = 0.1,
     ) -> None:
@@ -138,6 +335,7 @@ class BrowserSession:
         self.height = int(height)
         self.timeout_seconds = float(timeout_seconds)
         self.chrome_binary = chrome_binary
+        self.no_sandbox = bool(no_sandbox)
         self._driver_factory = driver_factory or _default_driver_factory
         self.poll_interval = float(poll_interval)
         self.driver: Any = None
@@ -146,7 +344,15 @@ class BrowserSession:
         if self.driver is not None:
             return self
         try:
-            self.driver = self._driver_factory(self.width, self.height, self.chrome_binary)
+            if self._driver_factory is _default_driver_factory:
+                self.driver = _default_driver_factory(
+                    self.width,
+                    self.height,
+                    self.chrome_binary,
+                    no_sandbox=self.no_sandbox,
+                )
+            else:
+                self.driver = self._driver_factory(self.width, self.height, self.chrome_binary)
         except Exception as exc:
             self.driver = None
             raise BrowserStartupError(f"Failed to start Headless Chrome: {exc}") from exc
@@ -279,36 +485,58 @@ class BrowserSession:
             raise FrameCaptureError("Decoded screenshot image payload is empty.")
         return image_bytes
 
-    def collect_console_errors(self) -> List[str]:
-        """Collect SEVERE browser console logs and captured window.__SCENE_ERRORS__."""
+    def collect_console_diagnostics(self) -> List[ConsoleDiagnostic]:
+        """Collect and classify browser console logs and captured window errors."""
         if self.driver is None:
             return []
-        errors: List[str] = []
+        diagnostics: List[ConsoleDiagnostic] = []
+        seen_messages: set[str] = set()
+
         try:
             entries = self.driver.get_log("browser") or []
             for entry in entries:
                 level = str(entry.get("level", "")).upper()
+                msg = str(entry.get("message", "")).strip()
+                if not msg:
+                    continue
                 if level == "SEVERE":
-                    msg = str(entry.get("message", "")).strip()
-                    if msg:
-                        errors.append(msg)
+                    diag = classify_console_message(msg, level=level, source="console")
+                    if diag.message not in seen_messages:
+                        seen_messages.add(diag.message)
+                        diagnostics.append(diag)
+                elif level == "WARNING":
+                    diag = classify_console_message(msg, level=level, source="console")
+                    if diag.fatal and diag.message not in seen_messages:
+                        seen_messages.add(diag.message)
+                        diagnostics.append(diag)
         except Exception:
             # Some driver configurations do not expose browser log retrieval
             pass
 
         try:
-            js_errors = self.driver.execute_script(
-                "return Array.isArray(window.__SCENE_ERRORS__) ? window.__SCENE_ERRORS__.slice() : [];"
+            js_payload = self.driver.execute_script(
+                "const errs = Array.isArray(window.__SCENE_ERRORS__) ? window.__SCENE_ERRORS__.slice() : []; "
+                "if (window.__SCENE_ERROR__ && !errs.includes(window.__SCENE_ERROR__)) { errs.unshift(window.__SCENE_ERROR__); } "
+                "return errs;"
             )
-            if isinstance(js_errors, list):
-                for item in js_errors:
+            if isinstance(js_payload, list):
+                for item in js_payload:
                     text = str(item).strip()
-                    if text and text not in errors:
-                        errors.append(text)
+                    if text and text not in seen_messages:
+                        seen_messages.add(text)
+                        diagnostics.append(
+                            classify_console_message(
+                                text, level="SEVERE", source="window_error"
+                            )
+                        )
         except Exception:
             pass
 
-        return errors
+        return diagnostics
+
+    def collect_console_errors(self) -> List[str]:
+        """Collect browser console and window error messages (backward-compatible)."""
+        return [d.message for d in self.collect_console_diagnostics()]
 
     def close(self) -> None:
         driver = self.driver

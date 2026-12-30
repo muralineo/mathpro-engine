@@ -90,12 +90,33 @@ python -m pipeline.render demo/demo.config.json --fps 1 --width 640 --height 360
 | `--quality` | `92` | JPEG quality `1..100` (ignored for PNG) |
 | `--player-html` | `index.html` | Lesson-relative HTML player path (traversal rejected) |
 | `--chrome-binary` | auto | Optional explicit Chrome/Chromium executable path |
+| `--no-sandbox` | off | Explicit opt-in to disable Chrome sandbox (restricted containers without user namespaces only) |
 | `--json` | off | Print final manifest JSON to stdout |
+
+## Security & Browser Diagnostics
+
+### Chrome Sandbox
+- Headless Chrome runs **with its sandbox enabled by default** (`--no-sandbox` is omitted).
+- WebGL rendering uses ANGLE/SwiftShader flags without disabling browser sandbox or web security.
+- In restricted CI/Docker containers lacking Linux user namespaces, pass `--no-sandbox` explicitly (or `no_sandbox=True` to `render_lesson` / `build_chrome_options`).
+
+### Browser Console Error Classification
+Each console entry and page error is classified into a `ConsoleDiagnostic` entry (`category`, `fatal`, `level`, `source`, `reason`) and recorded in both `logs/worker_<id>.log`, `logs/render.log`, and `render_manifest.json` (`console_diagnostics`):
+
+- **Fatal (fail the worker and render):**
+  - `js_runtime_error`: `window.__SCENE_ERROR__` / `window.__SCENE_ERRORS__`, uncaught exceptions, unhandled promise rejections, JS error types, and module resolution failures.
+  - `webgl_error`: WebGL initialization, context-loss, or shader compile/link errors (checked on both `SEVERE` and `WARNING` logs).
+  - `critical_module_error`: failed loads for critical assets (`.js`, `.mjs`, `.json`, `.css`, lesson/demo configs, `/engine/`, `/node_modules/`), network errors (`ERR_CONNECTION_REFUSED`, etc.), and HTTP 5xx errors.
+  - `console_severe`: unclassified `SEVERE` console messages.
+- **Non-fatal (logged and recorded without failing the render):**
+  - `harmless_resource`: `favicon.ico`, `apple-touch-icon`, and `.map` source map 404s.
+  - `resource_warning`: non-critical HTTP 404/resource warnings (not every HTTP 404 is treated as fatal).
 
 ## Failure Handling & Atomic Manifest
 
-- Before rendering starts, stale `frame_*` files are cleared and `render_manifest.json` is atomically overwritten (same-directory temp file + `fsync` + `os.replace`) with `"status": "running"`.
-- If any worker fails or crashes, the entire render is marked `"failed"` and exits non-zero.
+- Before validation completes, the pipeline safely checks whether an existing `render_manifest.json` belongs to the target config (by valid JSON `id`, or by unique `config_path` match for malformed configs). If found and the new attempt fails configuration validation, that manifest is atomically overwritten with `"status": "failed"` while preserving existing diagnostic frames and never touching unrelated lessons. If no safe match exists, no misleading manifest is created.
+- Once validation passes, stale `frame_*` files are cleared and `render_manifest.json` is atomically overwritten (same-directory temp file + `fsync` + `os.replace`) with `"status": "running"`.
+- If any worker fails, crashes, or emits fatal console diagnostics, the entire render is marked `"failed"` and exits non-zero.
 - Frames captured before a failure and all logs are preserved for diagnosis.
 - Post-render validation verifies exact expected frame count, zero unexpected files, nonzero file sizes, Pillow decode integrity, and exact `(width, height)` dimensions. Identical consecutive frames are allowed because educational scenes can be static.
 

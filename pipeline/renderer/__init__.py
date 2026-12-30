@@ -9,6 +9,7 @@ from pipeline.renderer.browser import (
     FrameRenderError,
     SceneReadinessError,
     build_chrome_options,
+    classify_console_message,
 )
 from pipeline.renderer.frame_renderer import (
     RenderConfigError,
@@ -28,6 +29,7 @@ from pipeline.renderer.frame_scheduler import (
 )
 from pipeline.renderer.frame_validator import validate_rendered_frames
 from pipeline.renderer.models import (
+    ConsoleDiagnostic,
     FrameRange,
     FrameSchedule,
     FrameValidationResult,
@@ -44,6 +46,7 @@ __all__ = [
     "BrowserNavigationError",
     "BrowserSession",
     "BrowserStartupError",
+    "ConsoleDiagnostic",
     "FrameCaptureError",
     "FrameRange",
     "FrameRenderError",
@@ -59,6 +62,7 @@ __all__ = [
     "WorkerTask",
     "build_chrome_options",
     "build_frame_schedule",
+    "classify_console_message",
     "frame_filename",
     "get_git_commit_sha",
     "normalize_capture_format",

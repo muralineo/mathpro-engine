@@ -119,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional explicit path to the Chrome/Chromium executable.",
     )
     parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Disable Chrome sandbox (explicit opt-in for restricted containers without user namespaces only).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit the final render manifest as JSON to stdout.",
@@ -169,6 +174,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             quality=args.quality,
             player_html=args.player_html,
             chrome_binary=args.chrome_binary,
+            no_sandbox=args.no_sandbox,
         )
     except RenderConfigError as exc:
         if args.json:

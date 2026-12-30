@@ -46,12 +46,14 @@ def run_render_worker(
     rendered_count = 0
     failed_indices: List[int] = []
     console_errors: List[str] = []
+    fatal_console_errors: List[str] = []
+    console_diagnostics: List[dict] = []
     error_message: Optional[str] = None
     session: Optional[BrowserSession] = None
 
     try:
         logger.info(
-            "Worker %d starting range [%d, %d) (%d frames) @ %dx%d %dfps (%s)",
+            "Worker %d starting range [%d, %d) (%d frames) @ %dx%d %dfps (%s, sandbox=%s)",
             task.worker_id,
             task.frame_range.start_index,
             task.frame_range.end_index,
@@ -60,6 +62,7 @@ def run_render_worker(
             task.height,
             task.fps,
             task.capture_format,
+            "disabled" if task.no_sandbox else "enabled",
         )
 
         if session_factory is not None:
@@ -70,6 +73,7 @@ def run_render_worker(
                 height=task.height,
                 timeout_seconds=task.timeout_seconds,
                 chrome_binary=task.chrome_binary,
+                no_sandbox=task.no_sandbox,
             )
 
         session.start()
@@ -118,28 +122,53 @@ def run_render_worker(
     finally:
         if session is not None:
             try:
-                console_errors = session.collect_console_errors()
-                if console_errors:
-                    logger.warning(
-                        "Worker %d captured %d browser console error(s): %s",
+                diagnostics = session.collect_console_diagnostics()
+                console_diagnostics = [d.to_dict() for d in diagnostics]
+                console_errors = [d.message for d in diagnostics]
+                fatal_console_errors = [d.message for d in diagnostics if d.fatal]
+
+                for diag in diagnostics:
+                    tag = "FATAL" if diag.fatal else "NON-FATAL"
+                    log_fn = logger.error if diag.fatal else logger.warning
+                    log_fn(
+                        "Worker %d console [%s|%s] %s — %s",
                         task.worker_id,
-                        len(console_errors),
-                        " | ".join(console_errors[:5]),
+                        tag,
+                        diag.category,
+                        diag.message,
+                        diag.reason,
                     )
-            except Exception:
-                pass
+
+                if error_message is None and fatal_console_errors:
+                    preview = " | ".join(fatal_console_errors[:3])
+                    error_message = (
+                        f"Worker {task.worker_id} encountered "
+                        f"{len(fatal_console_errors)} fatal browser console error(s): {preview}"
+                    )
+                    logger.error("%s", error_message)
+            except Exception as diag_exc:
+                logger.warning(
+                    "Worker %d failed collecting console diagnostics: %s",
+                    task.worker_id,
+                    diag_exc,
+                )
             finally:
                 session.close()
                 logger.info("Worker %d browser session closed", task.worker_id)
 
         elapsed = round(time.monotonic() - started, 4)
-        status = "succeeded" if error_message is None and not failed_indices else "failed"
+        status = (
+            "succeeded"
+            if error_message is None and not failed_indices and not fatal_console_errors
+            else "failed"
+        )
         logger.info(
-            "Worker %d finished with status=%s rendered=%d failed=%s elapsed=%.3fs",
+            "Worker %d finished with status=%s rendered=%d failed=%s fatal_console=%d elapsed=%.3fs",
             task.worker_id,
             status,
             rendered_count,
             failed_indices,
+            len(fatal_console_errors),
             elapsed,
         )
         logger.removeHandler(handler)
@@ -154,6 +183,8 @@ def run_render_worker(
         failed_frame_indices=failed_indices,
         elapsed_seconds=elapsed,
         console_errors=console_errors,
+        fatal_console_errors=fatal_console_errors,
+        console_diagnostics=console_diagnostics,
         error=error_message,
         log_path=str(log_path),
     )

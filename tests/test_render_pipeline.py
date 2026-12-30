@@ -17,7 +17,7 @@ from unittest import mock
 from PIL import Image
 
 from pipeline.config_loader import ENGINE_ROOT
-from pipeline.render import main as render_cli_main
+from pipeline.render import build_parser, main as render_cli_main
 from pipeline.renderer.browser import (
     BrowserNavigationError,
     BrowserSession,
@@ -25,6 +25,8 @@ from pipeline.renderer.browser import (
     FrameCaptureError,
     FrameRenderError,
     SceneReadinessError,
+    build_chrome_options,
+    classify_console_message,
 )
 from pipeline.renderer.frame_renderer import (
     RenderConfigError,
@@ -640,6 +642,333 @@ class TestLocalAssetServerSecurity(unittest.TestCase):
 
                 with self.assertRaises(ValueError):
                     server.url_for(outside)
+
+
+class TestSandboxSecurity(unittest.TestCase):
+    def test_default_chrome_options_keep_sandbox_enabled_and_preserve_webgl(self) -> None:
+        opts = build_chrome_options(1280, 720)
+        args = list(opts.arguments)
+        self.assertNotIn("--no-sandbox", args)
+        self.assertIn("--headless=new", args)
+        self.assertIn("--use-gl=angle", args)
+        self.assertIn("--use-angle=swiftshader", args)
+        self.assertIn("--enable-webgl", args)
+        self.assertIn("--enable-unsafe-swiftshader", args)
+
+    def test_explicit_no_sandbox_adds_argument(self) -> None:
+        opts = build_chrome_options(1280, 720, no_sandbox=True)
+        self.assertIn("--no-sandbox", list(opts.arguments))
+
+    def test_cli_no_sandbox_is_opt_in(self) -> None:
+        parser = build_parser()
+        default_args = parser.parse_args(["lessons/pythagorean_theorem/lesson.config.json"])
+        self.assertFalse(default_args.no_sandbox)
+        explicit_args = parser.parse_args(
+            ["lessons/pythagorean_theorem/lesson.config.json", "--no-sandbox"]
+        )
+        self.assertTrue(explicit_args.no_sandbox)
+
+
+class TestConsoleErrorClassification(unittest.TestCase):
+    def test_harmless_resources_are_non_fatal(self) -> None:
+        samples = [
+            "http://127.0.0.1:62394/favicon.ico - Failed to load resource: the server responded with a status of 404 (File not found)",
+            "http://127.0.0.1:62394/apple-touch-icon.png - Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "http://127.0.0.1:62394/node_modules/three/build/three.module.js.map - Failed to load resource: the server responded with a status of 404",
+            "http://127.0.0.1:62394/assets/optional-poster.png - Failed to load resource: the server responded with a status of 404 (Not Found)",
+        ]
+        for msg in samples:
+            diag = classify_console_message(msg, level="SEVERE", source="console")
+            self.assertFalse(diag.fatal, msg=f"Expected non-fatal for: {msg}")
+
+    def test_js_module_and_webgl_errors_are_fatal(self) -> None:
+        samples = [
+            ("SEVERE", "console", "Uncaught TypeError: Cannot read properties of undefined"),
+            ("SEVERE", "console", "Unhandled promise rejection: Error: missing scene"),
+            ("SEVERE", "console", "http://127.0.0.1:62394/engine/core/SceneManager.js - Failed to load resource: the server responded with a status of 404"),
+            ("SEVERE", "console", "http://127.0.0.1:62394/lessons/pythagorean_theorem/lesson.config.json - Failed to load resource: net::ERR_CONNECTION_REFUSED"),
+            ("SEVERE", "console", "Failed to resolve module specifier 'three'"),
+            ("SEVERE", "console", "THREE.WebGLRenderer: Error creating WebGL context."),
+            ("WARNING", "console", "THREE.WebGLRenderer: Context Lost (CONTEXT_LOST_WEBGL)"),
+            ("SEVERE", "window_error", "Initialization exploded"),
+        ]
+        for level, source, msg in samples:
+            diag = classify_console_message(msg, level=level, source=source)
+            self.assertTrue(diag.fatal, msg=f"Expected fatal for [{level}/{source}]: {msg}")
+
+    def test_worker_succeeds_with_harmless_favicon_404_and_records_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            favicon_msg = (
+                "http://127.0.0.1:1234/favicon.ico - Failed to load resource: "
+                "the server responded with a status of 404 (File not found)"
+            )
+            driver = FakeDriver(
+                capture_bytes=_make_image_bytes(64, 36, fmt="JPEG"),
+                console_logs=[{"level": "SEVERE", "message": favicon_msg}],
+            )
+            task = WorkerTask(
+                worker_id=0,
+                url="http://127.0.0.1/index.html?render=1",
+                frame_range=FrameRange(0, 0, 2),
+                fps=10,
+                width=64,
+                height=36,
+                frames_dir=root / "frames",
+                logs_dir=root / "logs",
+                capture_format="jpg",
+                quality=90,
+                timeout_seconds=5.0,
+            )
+            result = run_render_worker(
+                task,
+                session_factory=lambda _t: BrowserSession(
+                    64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver
+                ),
+            )
+            self.assertEqual(result.status, "succeeded")
+            self.assertEqual(result.fatal_console_errors, [])
+            self.assertEqual(len(result.console_diagnostics), 1)
+            self.assertEqual(result.console_diagnostics[0]["category"], "harmless_resource")
+            self.assertFalse(result.console_diagnostics[0]["fatal"])
+            log_text = (root / "logs" / "worker_0.log").read_text(encoding="utf-8")
+            self.assertIn("[NON-FATAL|harmless_resource]", log_text)
+
+    def test_worker_fails_on_fatal_js_and_webgl_console_errors(self) -> None:
+        cases = [
+            ("SEVERE", "Uncaught ReferenceError: foo is not defined", "js_runtime_error"),
+            ("WARNING", "THREE.WebGLRenderer: Error creating WebGL context.", "webgl_error"),
+            (
+                "SEVERE",
+                "http://127.0.0.1:1234/engine/core/MathproEngine.js - Failed to load resource: the server responded with a status of 404",
+                "critical_module_error",
+            ),
+        ]
+        for level, msg, expected_category in cases:
+            with self.subTest(msg=msg):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    driver = FakeDriver(
+                        capture_bytes=_make_image_bytes(64, 36, fmt="JPEG"),
+                        console_logs=[{"level": level, "message": msg}],
+                    )
+                    task = WorkerTask(
+                        worker_id=0,
+                        url="http://127.0.0.1/index.html?render=1",
+                        frame_range=FrameRange(0, 0, 1),
+                        fps=10,
+                        width=64,
+                        height=36,
+                        frames_dir=root / "frames",
+                        logs_dir=root / "logs",
+                        capture_format="jpg",
+                        quality=90,
+                        timeout_seconds=5.0,
+                    )
+                    result = run_render_worker(
+                        task,
+                        session_factory=lambda _t: BrowserSession(
+                            64, 36, timeout_seconds=5.0, poll_interval=0.01, driver_factory=lambda *_: driver
+                        ),
+                    )
+                    self.assertEqual(result.status, "failed")
+                    self.assertEqual(result.fatal_console_errors, [msg])
+                    self.assertEqual(result.console_diagnostics[0]["category"], expected_category)
+                    self.assertTrue(result.console_diagnostics[0]["fatal"])
+                    log_text = (root / "logs" / "worker_0.log").read_text(encoding="utf-8")
+                    self.assertIn(f"[FATAL|{expected_category}]", log_text)
+
+
+class TestStaleManifestHandling(unittest.TestCase):
+    def test_invalid_schema_config_invalidates_prior_success_without_deleting_frames_or_other_lesson(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-a", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def ok_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            first = render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=ok_worker, server_factory=_DummyServer,
+            )
+            self.assertEqual(first.status, "succeeded")
+
+            # Create an unrelated lesson manifest that must stay untouched
+            other_manifest = out_dir / "lesson-b" / "render_manifest.json"
+            write_manifest_atomic(other_manifest, {"lesson_id": "lesson-b", "status": "succeeded"})
+
+            # Break lesson-a schema while keeping id="lesson-a"
+            broken = json.loads(cfg.read_text(encoding="utf-8"))
+            del broken["title"]
+            cfg.write_text(json.dumps(broken, indent=2), encoding="utf-8", newline="\n")
+
+            with self.assertRaises(RenderConfigError):
+                render_lesson(cfg, output_dir=out_dir, width=64, height=36, workers=1)
+
+            manifest_a = json.loads((out_dir / "lesson-a" / "render_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest_a["status"], "failed")
+            self.assertEqual(manifest_a["rendered_frame_count"], 0)
+            self.assertIn("invalid", manifest_a["error"].lower())
+            # Existing diagnostic frames preserved
+            self.assertTrue((out_dir / "lesson-a" / "frames" / "frame_00000.jpg").is_file())
+            # Unrelated lesson manifest untouched
+            self.assertEqual(json.loads(other_manifest.read_text(encoding="utf-8"))["status"], "succeeded")
+
+    def test_malformed_json_invalidates_matching_manifest_and_unknown_config_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-json", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def ok_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=ok_worker, server_factory=_DummyServer,
+            )
+            # Corrupt JSON completely so lesson id cannot be read directly from file
+            cfg.write_text("{corrupt json", encoding="utf-8")
+
+            with self.assertRaises(RenderConfigError):
+                render_lesson(cfg, output_dir=out_dir, width=64, height=36, workers=1)
+
+            manifest_data = json.loads(
+                (out_dir / "lesson-json" / "render_manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest_data["status"], "failed")
+            self.assertIn("INVALID_JSON", manifest_data["error"])
+
+            # Unknown invalid config with no existing manifest must NOT create a misleading directory/manifest
+            unknown_cfg = root / "unknown_bad.json"
+            unknown_cfg.write_text("{still corrupt", encoding="utf-8")
+            before_dirs = sorted(p.name for p in out_dir.iterdir())
+            with self.assertRaises(RenderConfigError):
+                render_lesson(unknown_cfg, output_dir=out_dir, width=64, height=36, workers=1)
+            after_dirs = sorted(p.name for p in out_dir.iterdir())
+            self.assertEqual(before_dirs, after_dirs)
+
+    def test_browser_startup_failure_invalidates_prior_success_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-boot", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def ok_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            first = render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=ok_worker, server_factory=_DummyServer,
+            )
+            self.assertEqual(first.status, "succeeded")
+
+            def failing_startup_worker(task: WorkerTask) -> WorkerResult:
+                return run_render_worker(
+                    task,
+                    session_factory=lambda _t: BrowserSession(
+                        64, 36, driver_factory=lambda *_: (_ for _ in ()).throw(RuntimeError("chrome failed to launch"))
+                    ),
+                )
+
+            second = render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=failing_startup_worker, server_factory=_DummyServer,
+            )
+            self.assertEqual(second.status, "failed")
+            self.assertIn("chrome failed to launch", second.error or "")
+            disk = json.loads((out_dir / "lesson-boot" / "render_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk["status"], "failed")
+            self.assertIn("chrome failed to launch", disk["error"])
+
+    def test_successful_render_recovers_after_failed_render(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _create_minimal_lesson(root, lesson_id="lesson-recover", duration=0.2, fps=10)
+            out_dir = root / "out"
+            img = _make_image_bytes(64, 36, fmt="JPEG")
+
+            def fail_worker(task: WorkerTask) -> WorkerResult:
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="failed",
+                    rendered_count=0,
+                    failed_frame_indices=[0],
+                    error="transient failure",
+                )
+
+            def ok_worker(task: WorkerTask) -> WorkerResult:
+                for i in range(task.frame_range.start_index, task.frame_range.end_index):
+                    (task.frames_dir / frame_filename(i, task.capture_format)).write_bytes(img)
+                return WorkerResult(
+                    worker_id=task.worker_id,
+                    start_index=task.frame_range.start_index,
+                    end_index=task.frame_range.end_index,
+                    status="succeeded",
+                    rendered_count=task.frame_range.count,
+                )
+
+            failed = render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=fail_worker, server_factory=_DummyServer,
+            )
+            self.assertEqual(failed.status, "failed")
+
+            recovered = render_lesson(
+                cfg, output_dir=out_dir, width=64, height=36, workers=1,
+                worker_runner=ok_worker, server_factory=_DummyServer,
+            )
+            self.assertEqual(recovered.status, "succeeded")
+            self.assertIsNone(recovered.error)
+            self.assertEqual(recovered.failed_frame_indices, [])
+            disk = json.loads((out_dir / "lesson-recover" / "render_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk["status"], "succeeded")
+            self.assertIsNone(disk["error"])
+
+    def test_atomic_manifest_write_failure_preserves_existing_file_and_cleans_temp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "render_manifest.json"
+            original = {"status": "succeeded", "rendered_frame_count": 10}
+            write_manifest_atomic(manifest_path, original)
+
+            with mock.patch("pipeline.renderer.frame_renderer.os.replace", side_effect=OSError("replace denied")):
+                with self.assertRaises(OSError):
+                    write_manifest_atomic(manifest_path, {"status": "failed"})
+
+            self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8")), original)
+            leftovers = [p for p in Path(tmp).iterdir() if ".tmp." in p.name]
+            self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":
