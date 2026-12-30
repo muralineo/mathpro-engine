@@ -11,7 +11,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from pipeline.video.models import VideoProbeMetadata, VideoValidationResult
+from pipeline.video.models import (
+    AudioEncodingSettings,
+    AudioProbeMetadata,
+    VideoProbeMetadata,
+    VideoValidationResult,
+)
 
 CODEC_TO_FFPROBE_NAME: Dict[str, str] = {
     "libx264": "h264",
@@ -193,6 +198,136 @@ def _fallback_count_packets(ffprobe_bin: str, video_path: Path) -> Optional[int]
     return _parse_positive_int(streams[0].get("nb_read_packets"))
 
 
+def _extract_audio_fields(
+    audio_stream: Optional[Dict[str, Any]],
+    fmt_info: Dict[str, Any],
+) -> Dict[str, Any]:
+    if not isinstance(audio_stream, dict):
+        return {
+            "has_audio": False,
+            "audio_codec_name": None,
+            "audio_sample_rate": None,
+            "audio_channels": None,
+            "audio_channel_layout": None,
+            "audio_duration": None,
+            "audio_duration_source": None,
+            "audio_bit_rate": None,
+            "raw_audio_stream": {},
+        }
+    codec_raw = audio_stream.get("codec_name")
+    codec_name = str(codec_raw).strip().lower() if codec_raw else None
+    sample_rate = _parse_positive_int(audio_stream.get("sample_rate"))
+    channels = _parse_positive_int(audio_stream.get("channels"))
+    layout_raw = audio_stream.get("channel_layout")
+    channel_layout = str(layout_raw).strip().lower() if layout_raw else None
+    bit_rate = _parse_positive_int(audio_stream.get("bit_rate"))
+
+    stream_dur = _parse_positive_float(audio_stream.get("duration"))
+    fmt_dur = _parse_positive_float(fmt_info.get("duration"))
+    if stream_dur is not None:
+        audio_duration = stream_dur
+        audio_duration_source = "stream"
+    elif fmt_dur is not None:
+        audio_duration = fmt_dur
+        audio_duration_source = "format"
+    else:
+        audio_duration = None
+        audio_duration_source = None
+
+    return {
+        "has_audio": True,
+        "audio_codec_name": codec_name,
+        "audio_sample_rate": sample_rate,
+        "audio_channels": channels,
+        "audio_channel_layout": channel_layout,
+        "audio_duration": audio_duration,
+        "audio_duration_source": audio_duration_source,
+        "audio_bit_rate": bit_rate,
+        "raw_audio_stream": audio_stream,
+    }
+
+
+def probe_audio_file(
+    audio_path: str | Path,
+    *,
+    ffprobe_binary: Optional[str] = None,
+) -> Tuple[AudioProbeMetadata, Optional[str]]:
+    """Probe a narration audio file with FFprobe and validate it has a readable audio stream."""
+    path = Path(audio_path)
+    if not path.is_file():
+        raise FFprobeExecutionError(f"Audio file does not exist: {path}")
+    file_size = path.stat().st_size
+    if file_size <= 0:
+        raise FFprobeExecutionError(f"Audio file is empty (0 bytes): {path}")
+
+    ffprobe_bin = resolve_binary(
+        "ffprobe",
+        explicit_path=ffprobe_binary,
+        env_var="MATHPRO_FFPROBE_BINARY",
+    )
+    ffprobe_version = get_binary_version(ffprobe_bin)
+
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise FFprobeExecutionError(f"Failed to invoke ffprobe for '{path}': {exc}") from exc
+
+    if result.returncode != 0:
+        stderr = (result.stderr or result.stdout or "").strip()
+        raise FFprobeExecutionError(
+            f"ffprobe failed (exit {result.returncode}) for audio '{path}': {stderr or 'no diagnostic output'}"
+        )
+
+    try:
+        payload = json.loads(result.stdout or "")
+    except json.JSONDecodeError as exc:
+        raise FFprobeExecutionError(
+            f"ffprobe returned invalid JSON for audio '{path}': {exc}"
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise FFprobeExecutionError(f"ffprobe JSON root must be an object for audio '{path}'.")
+
+    fmt_info = payload.get("format") if isinstance(payload.get("format"), dict) else {}
+    streams = payload.get("streams") if isinstance(payload.get("streams"), list) else []
+    audio_stream = next(
+        (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"),
+        None,
+    )
+    if audio_stream is None:
+        raise FFprobeExecutionError(f"No audio stream found in '{path}'.")
+
+    fields = _extract_audio_fields(audio_stream, fmt_info)
+    if fields["audio_duration"] is None:
+        raise FFprobeExecutionError(
+            f"Could not determine duration for audio file '{path}' (FFprobe reported no valid duration)."
+        )
+
+    meta = AudioProbeMetadata(
+        file_size_bytes=file_size,
+        codec_name=fields["audio_codec_name"],
+        sample_rate=fields["audio_sample_rate"],
+        channels=fields["audio_channels"],
+        channel_layout=fields["audio_channel_layout"],
+        duration=fields["audio_duration"],
+        duration_source=fields["audio_duration_source"],
+        bit_rate=fields["audio_bit_rate"],
+        raw_format=fmt_info,
+        raw_audio_stream=fields["raw_audio_stream"],
+    )
+    return meta, ffprobe_version
+
+
 def probe_video(
     video_path: str | Path,
     *,
@@ -258,6 +393,12 @@ def probe_video(
     if video_stream is None:
         raise FFprobeExecutionError(f"No video stream found in '{path}'.")
 
+    audio_stream = next(
+        (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"),
+        None,
+    )
+    audio_fields = _extract_audio_fields(audio_stream, fmt_info)
+
     container_format = str(fmt_info.get("format_name") or "").strip()
     format_names = [part.strip().lower() for part in container_format.split(",") if part.strip()]
 
@@ -313,8 +454,17 @@ def probe_video(
         duration_source=duration_source,
         frame_count=frame_count,
         frame_count_source=frame_count_source,
+        has_audio=audio_fields["has_audio"],
+        audio_codec_name=audio_fields["audio_codec_name"],
+        audio_sample_rate=audio_fields["audio_sample_rate"],
+        audio_channels=audio_fields["audio_channels"],
+        audio_channel_layout=audio_fields["audio_channel_layout"],
+        audio_duration=audio_fields["audio_duration"],
+        audio_duration_source=audio_fields["audio_duration_source"],
+        audio_bit_rate=audio_fields["audio_bit_rate"],
         raw_format=fmt_info,
         raw_video_stream=video_stream,
+        raw_audio_stream=audio_fields["raw_audio_stream"],
     )
     return meta, ffprobe_version
 
@@ -329,9 +479,14 @@ def validate_video_file(
     expected_duration: float,
     expected_codec: str = "libx264",
     expected_pixel_format: str = "yuv420p",
+    expected_audio: Optional[AudioEncodingSettings] = None,
     ffprobe_binary: Optional[str] = None,
 ) -> VideoValidationResult:
-    """Validate an MP4 output file via FFprobe against expected lesson specifications."""
+    """Validate an MP4 output file via FFprobe against expected lesson specifications.
+
+    When ``expected_audio`` is provided, all 8 Stage 4.2 video checks remain enforced
+    alongside 5 explicit audio checks (presence, codec, sample rate, channels, duration).
+    """
     path = Path(video_path)
     expected_probe_codec = CODEC_TO_FFPROBE_NAME.get(expected_codec, expected_codec).lower()
     expected_spec: Dict[str, Any] = {
@@ -345,6 +500,8 @@ def validate_video_file(
         "frame_count": int(expected_frame_count),
         "duration": float(expected_duration),
     }
+    if expected_audio is not None:
+        expected_spec["audio"] = expected_audio.to_dict()
 
     checks: Dict[str, bool] = {
         "file_exists_and_nonzero": False,
@@ -356,6 +513,16 @@ def validate_video_file(
         "duration": False,
         "frame_count": False,
     }
+    if expected_audio is not None:
+        checks.update(
+            {
+                "audio_stream_present": False,
+                "audio_codec": False,
+                "audio_sample_rate": False,
+                "audio_channels": False,
+                "audio_duration": False,
+            }
+        )
     errors: List[str] = []
     warnings: List[str] = []
 
@@ -511,6 +678,60 @@ def validate_video_file(
             errors.append(
                 f"Frame count metadata unavailable from FFprobe and cannot be derived "
                 f"(expected {expected_frame_count})."
+            )
+
+    # 8. Optional audio stream checks (when narration is configured/expected)
+    if expected_audio is not None:
+        if meta.has_audio:
+            checks["audio_stream_present"] = True
+            exp_audio_codec = expected_audio.audio_codec.lower()
+            if meta.audio_codec_name == exp_audio_codec:
+                checks["audio_codec"] = True
+            else:
+                errors.append(
+                    f"Audio codec mismatch: expected '{exp_audio_codec}', "
+                    f"got '{meta.audio_codec_name or 'unavailable'}'."
+                )
+
+            if meta.audio_sample_rate == expected_audio.sample_rate:
+                checks["audio_sample_rate"] = True
+            else:
+                errors.append(
+                    f"Audio sample rate mismatch: expected {expected_audio.sample_rate} Hz, "
+                    f"got {meta.audio_sample_rate}."
+                )
+
+            if meta.audio_channels == expected_audio.channels:
+                checks["audio_channels"] = True
+            else:
+                errors.append(
+                    f"Audio channel count mismatch: expected {expected_audio.channels} ({expected_audio.channel_layout}), "
+                    f"got {meta.audio_channels}."
+                )
+
+            audio_tol = max(0.15, 1.0 / float(expected_fps))
+            if meta.audio_duration is None:
+                errors.append(
+                    f"Audio duration metadata unavailable from FFprobe (expected ~{scheduled_duration:.3f}s)."
+                )
+            else:
+                audio_dur_ok = True
+                if abs(meta.audio_duration - scheduled_duration) > audio_tol:
+                    audio_dur_ok = False
+                    errors.append(
+                        f"Audio duration mismatch against scheduled video duration: expected {scheduled_duration:.3f}s "
+                        f"(±{audio_tol:.3f}s), got {meta.audio_duration:.3f}s (source={meta.audio_duration_source})."
+                    )
+                if abs(meta.audio_duration - float(expected_duration)) > audio_tol:
+                    audio_dur_ok = False
+                    errors.append(
+                        f"Audio duration mismatch against expected lesson duration: expected {float(expected_duration):.3f}s "
+                        f"(±{audio_tol:.3f}s), got {meta.audio_duration:.3f}s (source={meta.audio_duration_source})."
+                    )
+                checks["audio_duration"] = audio_dur_ok
+        else:
+            errors.append(
+                "Expected narration audio stream is missing from the output MP4."
             )
 
     is_valid = all(checks.values()) and not errors

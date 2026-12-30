@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
@@ -17,6 +18,86 @@ class VideoEncodingSettings:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class AudioEncodingSettings:
+    """Validated FFmpeg AAC audio encoding settings derived from lesson config."""
+
+    audio_codec: str = "aac"
+    sample_rate: int = 48000
+    bitrate: str = "192k"
+    channels: int = 2
+    channel_layout: str = "stereo"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class AudioProbeMetadata:
+    """Normalized metadata extracted from an audio file via FFprobe."""
+
+    file_size_bytes: int
+    codec_name: Optional[str]
+    sample_rate: Optional[int]
+    channels: Optional[int]
+    channel_layout: Optional[str]
+    duration: Optional[float]
+    duration_source: Optional[str]  # "stream" | "format" | None
+    bit_rate: Optional[int]
+    raw_format: Dict[str, Any] = field(default_factory=dict)
+    raw_audio_stream: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "file_size_bytes": self.file_size_bytes,
+            "codec_name": self.codec_name,
+            "sample_rate": self.sample_rate,
+            "channels": self.channels,
+            "channel_layout": self.channel_layout,
+            "duration": self.duration,
+            "duration_source": self.duration_source,
+            "bit_rate": self.bit_rate,
+        }
+
+
+@dataclass(frozen=True)
+class NarrationClipSpec:
+    """Validated narration clip scheduled on the deterministic audio sample timeline."""
+
+    id: str
+    scene_id: str
+    file: str
+    resolved_path: Path
+    start: float
+    start_samples: int
+    actual_duration: float
+    end: float
+    declared_duration: Optional[float]
+    max_duration: Optional[float]
+    text: Optional[str]
+    source_codec: Optional[str]
+    source_sample_rate: Optional[int]
+    source_channels: Optional[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "scene_id": self.scene_id,
+            "file": self.file,
+            "resolved_path": str(self.resolved_path),
+            "start": self.start,
+            "start_samples": self.start_samples,
+            "actual_duration": self.actual_duration,
+            "end": self.end,
+            "declared_duration": self.declared_duration,
+            "max_duration": self.max_duration,
+            "text": self.text,
+            "source_codec": self.source_codec,
+            "source_sample_rate": self.source_sample_rate,
+            "source_channels": self.source_channels,
+        }
 
 
 @dataclass
@@ -37,8 +118,17 @@ class VideoProbeMetadata:
     duration_source: Optional[str]  # "stream" | "format" | None
     frame_count: Optional[int]
     frame_count_source: Optional[str]  # "nb_frames" | "nb_read_packets" | None
+    has_audio: bool = False
+    audio_codec_name: Optional[str] = None
+    audio_sample_rate: Optional[int] = None
+    audio_channels: Optional[int] = None
+    audio_channel_layout: Optional[str] = None
+    audio_duration: Optional[float] = None
+    audio_duration_source: Optional[str] = None
+    audio_bit_rate: Optional[int] = None
     raw_format: Dict[str, Any] = field(default_factory=dict)
     raw_video_stream: Dict[str, Any] = field(default_factory=dict)
+    raw_audio_stream: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -56,6 +146,14 @@ class VideoProbeMetadata:
             "duration_source": self.duration_source,
             "frame_count": self.frame_count,
             "frame_count_source": self.frame_count_source,
+            "has_audio": self.has_audio,
+            "audio_codec_name": self.audio_codec_name,
+            "audio_sample_rate": self.audio_sample_rate,
+            "audio_channels": self.audio_channels,
+            "audio_channel_layout": self.audio_channel_layout,
+            "audio_duration": self.audio_duration,
+            "audio_duration_source": self.audio_duration_source,
+            "audio_bit_rate": self.audio_bit_rate,
         }
 
 
@@ -115,6 +213,7 @@ class VideoManifest:
     probe: Optional[Dict[str, Any]] = None
     last_attempt: Dict[str, Any] = field(default_factory=dict)
     current_output: Dict[str, Any] = field(default_factory=dict)
+    narration: Dict[str, Any] = field(default_factory=dict)
     git_commit_sha: Optional[str] = None
     error: Optional[str] = None
 
