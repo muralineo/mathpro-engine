@@ -23,6 +23,7 @@ from pipeline.video.assembler import (
     assemble_video,
     validate_existing_video,
 )
+from pipeline.video.audio_tracks import BgmSfxError
 from pipeline.video.ffprobe import VideoAssemblyError
 from pipeline.video.models import VideoManifest, VideoValidationResult
 from pipeline.video.narration import NarrationError
@@ -130,6 +131,11 @@ def format_video_manifest_text(manifest: VideoManifest, manifest_path: Optional[
         n_clips = len(manifest.narration.get("clips", []))
         n_overlaps = len(manifest.narration.get("overlaps", []))
         lines.append(f"Narration:  mode={n_mode} | clips={n_clips} | overlaps={n_overlaps}")
+    if manifest.bgm or manifest.sfx:
+        b_tracks = len(manifest.bgm.get("tracks", [])) if manifest.bgm else 0
+        s_clips = len(manifest.sfx.get("clips", [])) if manifest.sfx else 0
+        m_policy = manifest.audio_mix.get("policy", "silent") if manifest.audio_mix else "silent"
+        lines.append(f"Audio mix:  policy={m_policy} | bgm={b_tracks} | sfx={s_clips}")
     if manifest.preserved_existing_output:
         lines.append("Note:       Existing valid output file was preserved.")
     if manifest.error:
@@ -162,7 +168,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.silent and args.require_narration:
         parser.error("Options --silent and --require-narration are mutually exclusive.")
 
-    include_narration = not args.silent
+    include_audio = not args.silent
 
     try:
         if args.validate_only:
@@ -172,8 +178,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 codec=args.codec,
                 pixel_format=args.pixel_format,
                 ffprobe_binary=args.ffprobe_binary,
-                include_narration=include_narration,
+                include_narration=include_audio,
                 require_narration=args.require_narration,
+                include_bgm=include_audio,
+                include_sfx=include_audio,
             )
             if args.json:
                 print(json.dumps(result.to_dict(), indent=2))
@@ -190,10 +198,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             preset=args.preset,
             ffmpeg_binary=args.ffmpeg_binary,
             ffprobe_binary=args.ffprobe_binary,
-            include_narration=include_narration,
+            include_narration=include_audio,
             require_narration=args.require_narration,
+            include_bgm=include_audio,
+            include_sfx=include_audio,
         )
-    except (SourceFrameError, VideoConfigError, NarrationError) as exc:
+    except (SourceFrameError, VideoConfigError, NarrationError, BgmSfxError) as exc:
         if args.json:
             print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
         else:

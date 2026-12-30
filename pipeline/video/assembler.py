@@ -23,16 +23,22 @@ from pipeline.video.ffprobe import (
     resolve_binary,
     validate_video_file,
 )
+from pipeline.video.audio_tracks import (
+    BgmSfxError,
+    build_master_audio_filter_complex,
+    load_and_validate_bgm_and_sfx,
+)
 from pipeline.video.models import (
     AudioEncodingSettings,
+    BgmTrackSpec,
     NarrationClipSpec,
+    SfxClipSpec,
     VideoEncodingSettings,
     VideoManifest,
     VideoValidationResult,
 )
 from pipeline.video.narration import (
     NarrationError,
-    build_narration_filter_complex,
     load_and_validate_narration,
 )
 
@@ -262,14 +268,16 @@ def build_ffmpeg_command(
     settings: VideoEncodingSettings,
     output_path: Path,
     narration_clips: Optional[Sequence[NarrationClipSpec]] = None,
+    bgm_tracks: Optional[Sequence[BgmTrackSpec]] = None,
+    sfx_clips: Optional[Sequence[SfxClipSpec]] = None,
     audio_settings: Optional[AudioEncodingSettings] = None,
     filter_complex: Optional[str] = None,
 ) -> List[str]:
     """Construct a safe list-argument FFmpeg command for deterministic CFR MP4 assembly.
 
-    When ``narration_clips`` is empty/None, emits the exact Stage 4.2 silent command (``-an``).
-    When ``narration_clips`` is provided, maps the video sequence and mixed narration stream
-    using the lesson's audio encoding settings.
+    When no audio inputs are provided, emits the exact Stage 4.2 silent command (``-an``).
+    When narration, BGM, and/or SFX inputs are provided, appends inputs in canonical order
+    (narration, BGM with ``-stream_loop -1`` when ``loops_applied``, SFX) and muxes with ``-t``.
     """
     pattern = str(Path(frames_dir) / f"frame_%05d.{capture_format}")
     cmd = [
@@ -285,7 +293,10 @@ def build_ffmpeg_command(
         "-i",
         pattern,
     ]
-    if not narration_clips:
+    narr_list = list(narration_clips or ())
+    bgm_list = list(bgm_tracks or ())
+    sfx_list = list(sfx_clips or ())
+    if not (narr_list or bgm_list or sfx_list):
         cmd.extend(
             [
                 "-frames:v",
@@ -311,12 +322,18 @@ def build_ffmpeg_command(
         return cmd
 
     if audio_settings is None:
-        raise ValueError("audio_settings is required when narration_clips are provided.")
+        raise ValueError("audio_settings is required when audio inputs are provided.")
     if not filter_complex:
-        raise ValueError("filter_complex is required when narration_clips are provided.")
+        raise ValueError("filter_complex is required when audio inputs are provided.")
 
-    for clip in narration_clips:
+    for clip in narr_list:
         cmd.extend(["-i", str(clip.resolved_path)])
+    for track in bgm_list:
+        if track.loops_applied:
+            cmd.extend(["-stream_loop", "-1"])
+        cmd.extend(["-i", str(track.resolved_path)])
+    for sfx in sfx_list:
+        cmd.extend(["-i", str(sfx.resolved_path)])
 
     # Use -t (exact scheduled duration) instead of -frames:v when muxing audio:
     # FFmpeg stops the entire output mux loop early if -frames:v finishes before
@@ -378,6 +395,9 @@ def _write_video_log(logs_dir: Path, manifest: VideoManifest) -> None:
         f"CRF/Preset:  {manifest.crf} / {manifest.preset}",
         f"Narration:   enabled={manifest.narration.get('enabled', False)} mode={manifest.narration.get('mode', 'silent')} "
         f"clips={len(manifest.narration.get('clips', []))} overlaps={len(manifest.narration.get('overlaps', []))}",
+        f"BGM:         enabled={manifest.bgm.get('enabled', False)} tracks={len(manifest.bgm.get('tracks', []))}",
+        f"SFX:         enabled={manifest.sfx.get('enabled', False)} clips={len(manifest.sfx.get('clips', []))}",
+        f"Master mix:  policy={manifest.audio_mix.get('policy', 'silent')} limiter={manifest.audio_mix.get('limiter_applied', False)}",
         f"FFmpeg:      {manifest.ffmpeg_version or 'unavailable'}",
         f"FFprobe:     {manifest.ffprobe_version or 'unavailable'}",
         f"Elapsed:     {manifest.elapsed_seconds:.3f}s",
@@ -410,6 +430,8 @@ def assemble_video(
     ffprobe_binary: Optional[str] = None,
     include_narration: bool = True,
     require_narration: bool = False,
+    include_bgm: bool = True,
+    include_sfx: bool = True,
 ) -> VideoManifest:
     """Assemble a validated Stage 4.1 frame sequence into a verified MP4 atomically."""
     started_at = _utc_now_iso()
@@ -460,7 +482,7 @@ def assemble_video(
     validation_result: Optional[VideoValidationResult] = None
     promoted = False
     error_message: Optional[str] = None
-    narration_error_to_raise: Optional[NarrationError] = None
+    narration_error_to_raise: Optional[VideoAssemblyError] = None
     narration_manifest: Dict[str, Any] = {
         "enabled": False,
         "mode": "silent_forced" if not include_narration else "silent",
@@ -469,6 +491,26 @@ def assemble_video(
         "unassigned_clip_ids": [],
         "overlaps": [],
         "mixing": None,
+        "total_samples": 0,
+    }
+    bgm_manifest: Dict[str, Any] = {
+        "enabled": False,
+        "tracks": [],
+        "overlaps": [],
+        "mixing": None,
+    }
+    sfx_manifest: Dict[str, Any] = {
+        "enabled": False,
+        "clips": [],
+        "overlaps": [],
+        "mixing": None,
+    }
+    audio_mix_manifest: Dict[str, Any] = {
+        "policy": "silent",
+        "active_buses": [],
+        "bus_count": 0,
+        "limiter_applied": False,
+        "limiter": None,
         "total_samples": 0,
     }
 
@@ -497,6 +539,7 @@ def assemble_video(
         narration_clips: List[NarrationClipSpec] = narration_plan["clips"]
         audio_settings: AudioEncodingSettings = narration_plan["audio_settings"]
         narration_enabled = bool(narration_plan["enabled"])
+        total_samples = int(narration_plan["total_samples"])
         narration_manifest = {
             "enabled": narration_enabled,
             "mode": narration_plan["mode"],
@@ -505,15 +548,43 @@ def assemble_video(
             "unassigned_clip_ids": list(narration_plan["unassigned_clip_ids"]),
             "overlaps": list(narration_plan["overlaps"]),
             "mixing": narration_plan["mixing"],
-            "total_samples": int(narration_plan["total_samples"]),
+            "total_samples": total_samples,
         }
 
+        extra_audio = load_and_validate_bgm_and_sfx(
+            frame_manifest,
+            expected_duration=scheduled_duration,
+            sample_rate=audio_settings.sample_rate,
+            ffprobe_binary=ffprobe_bin,
+            include_bgm=include_bgm,
+            include_sfx=include_sfx,
+        )
+        bgm_tracks: List[BgmTrackSpec] = extra_audio["bgm"]["tracks"]
+        sfx_clips: List[SfxClipSpec] = extra_audio["sfx"]["clips"]
+        bgm_enabled = bool(extra_audio["bgm"]["enabled"])
+        sfx_enabled = bool(extra_audio["sfx"]["enabled"])
+        bgm_manifest = {
+            "enabled": bgm_enabled,
+            "tracks": [t.to_dict() for t in bgm_tracks],
+            "overlaps": list(extra_audio["bgm"]["overlaps"]),
+            "mixing": extra_audio["bgm"]["mixing"],
+        }
+        sfx_manifest = {
+            "enabled": sfx_enabled,
+            "clips": [c.to_dict() for c in sfx_clips],
+            "overlaps": list(extra_audio["sfx"]["overlaps"]),
+            "mixing": extra_audio["sfx"]["mixing"],
+        }
+
+        any_audio = narration_enabled or bgm_enabled or sfx_enabled
         filter_complex: Optional[str] = None
-        if narration_enabled:
-            filter_complex = build_narration_filter_complex(
-                narration_clips,
+        if any_audio:
+            filter_complex, audio_mix_manifest = build_master_audio_filter_complex(
+                narration_clips=narration_clips if narration_enabled else (),
+                bgm_tracks=bgm_tracks if bgm_enabled else (),
+                sfx_clips=sfx_clips if sfx_enabled else (),
                 sample_rate=audio_settings.sample_rate,
-                total_samples=int(narration_plan["total_samples"]),
+                total_samples=total_samples,
                 channel_layout=audio_settings.channel_layout,
             )
 
@@ -526,7 +597,9 @@ def assemble_video(
             settings=settings,
             output_path=tmp_mp4_path,
             narration_clips=narration_clips if narration_enabled else None,
-            audio_settings=audio_settings if narration_enabled else None,
+            bgm_tracks=bgm_tracks if bgm_enabled else None,
+            sfx_clips=sfx_clips if sfx_enabled else None,
+            audio_settings=audio_settings if any_audio else None,
             filter_complex=filter_complex,
         )
 
@@ -564,7 +637,7 @@ def assemble_video(
             expected_duration=expected_duration,
             expected_codec=settings.codec,
             expected_pixel_format=settings.pixel_format,
-            expected_audio=audio_settings if narration_enabled else None,
+            expected_audio=audio_settings if any_audio else None,
             ffprobe_binary=ffprobe_bin,
         )
         if validation_result.ffprobe_version:
@@ -580,7 +653,7 @@ def assemble_video(
             os.replace(tmp_mp4_path, final_output_path)
             promoted = True
 
-    except NarrationError as exc:
+    except (NarrationError, BgmSfxError) as exc:
         if assembly_status == "skipped":
             assembly_status = "failed"
         error_message = str(exc)
@@ -725,6 +798,9 @@ def assemble_video(
         last_attempt=last_attempt,
         current_output=current_output,
         narration=narration_manifest,
+        bgm=bgm_manifest,
+        sfx=sfx_manifest,
+        audio_mix=audio_mix_manifest,
         git_commit_sha=commit_sha,
         error=error_message,
     )
@@ -745,6 +821,8 @@ def validate_existing_video(
     ffprobe_binary: Optional[str] = None,
     include_narration: bool = True,
     require_narration: bool = False,
+    include_bgm: bool = True,
+    include_sfx: bool = True,
 ) -> VideoValidationResult:
     """Validate an existing MP4 file against a validated Stage 4.1 frame manifest."""
     frame_manifest, manifest_path, _ = load_and_verify_source_frames(source)
@@ -759,7 +837,7 @@ def validate_existing_video(
     scheduled_duration = expected_frame_count / float(expected_fps)
 
     expected_audio: Optional[AudioEncodingSettings] = None
-    if include_narration:
+    if include_narration or include_bgm or include_sfx:
         narration_plan = load_and_validate_narration(
             frame_manifest,
             expected_duration=scheduled_duration,
@@ -767,8 +845,21 @@ def validate_existing_video(
             include_narration=include_narration,
             require_narration=require_narration,
         )
-        if narration_plan["enabled"]:
-            expected_audio = narration_plan["audio_settings"]
+        audio_settings: AudioEncodingSettings = narration_plan["audio_settings"]
+        extra_audio = load_and_validate_bgm_and_sfx(
+            frame_manifest,
+            expected_duration=scheduled_duration,
+            sample_rate=audio_settings.sample_rate,
+            ffprobe_binary=ffprobe_binary,
+            include_bgm=include_bgm,
+            include_sfx=include_sfx,
+        )
+        if (
+            narration_plan["enabled"]
+            or extra_audio["bgm"]["enabled"]
+            or extra_audio["sfx"]["enabled"]
+        ):
+            expected_audio = audio_settings
 
     target_path = (
         Path(video_path).resolve()
