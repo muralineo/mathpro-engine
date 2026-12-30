@@ -29,7 +29,16 @@ from pipeline.video.ffprobe import (
     VideoAssemblyError,
     probe_audio_file,
 )
-from pipeline.video.models import BgmTrackSpec, NarrationClipSpec, SfxClipSpec
+from pipeline.video.audio_quality import (
+    build_ducking_volume_expression,
+    merge_narration_intervals,
+)
+from pipeline.video.models import (
+    AudioDuckingSettings,
+    BgmTrackSpec,
+    NarrationClipSpec,
+    SfxClipSpec,
+)
 from pipeline.video.narration import (
     DEFAULT_AUDIO_CHANNEL_LAYOUT,
     MIXING_GAIN_POLICY,
@@ -528,11 +537,16 @@ def build_master_audio_filter_complex(
     sample_rate: int,
     total_samples: int,
     channel_layout: str = DEFAULT_AUDIO_CHANNEL_LAYOUT,
+    ducking_settings: Optional[AudioDuckingSettings] = None,
+    audio_input_offset: int = 1,
 ) -> Tuple[str, Dict[str, Any]]:
     """Build the 3-bus hierarchical FFmpeg filter_complex graph and return its mix metadata.
 
     Preserves Stage 4.3.1 narration output bit-for-bit when narration is the only active bus.
-    Input ordering after image sequence [0:v]: narration clips, then BGM tracks, then SFX clips.
+    Input ordering starts at ``audio_input_offset`` (default 1 after image sequence ``[0:v]``;
+    Pass 1 audio-only loudnorm analysis uses ``0``): narration clips, then BGM tracks, then SFX.
+    When ``ducking_settings`` is enabled with both narration and BGM present, deterministic
+    piecewise-linear volume automation is applied solely to the BGM bus.
     """
     active_buses: List[str] = []
     if narration_clips:
@@ -545,6 +559,14 @@ def build_master_audio_filter_complex(
     if not active_buses:
         raise ValueError("At least one audio bus (narration, bgm, or sfx) must be non-empty.")
 
+    ducking_active = bool(
+        ducking_settings is not None
+        and ducking_settings.enabled
+        and bgm_tracks
+        and narration_clips
+        and float(ducking_settings.ducking_db) < 0.0
+    )
+
     # Exact Stage 4.3.1 fast path: narration-only stays bit-for-bit identical.
     if active_buses == ["narration"]:
         graph = build_narration_filter_complex(
@@ -552,6 +574,7 @@ def build_master_audio_filter_complex(
             sample_rate=sample_rate,
             total_samples=total_samples,
             channel_layout=channel_layout,
+            input_start_index=audio_input_offset,
         )
         return graph, {
             "policy": MASTER_MIX_SINGLE_BUS_POLICY,
@@ -565,7 +588,7 @@ def build_master_audio_filter_complex(
     single_bus = len(active_buses) == 1
     chains: List[str] = []
     bus_labels: List[str] = []
-    next_input_idx = 1
+    next_input_idx = int(audio_input_offset)
 
     if narration_clips:
         out_label = "aout" if single_bus else "narr_bus"
@@ -574,6 +597,7 @@ def build_master_audio_filter_complex(
             sample_rate=sample_rate,
             total_samples=total_samples,
             channel_layout=channel_layout,
+            input_start_index=next_input_idx,
         )
         if out_label != "aout":
             assert narr_graph.endswith("[aout]")
@@ -584,6 +608,7 @@ def build_master_audio_filter_complex(
 
     if bgm_tracks:
         out_label = "aout" if single_bus else "bgm_bus"
+        bgm_target = "bgm_raw" if ducking_active else out_label
         chains.append(
             _build_track_bus_chain(
                 bgm_tracks,
@@ -592,9 +617,22 @@ def build_master_audio_filter_complex(
                 total_samples=total_samples,
                 channel_layout=channel_layout,
                 prefix="bgm",
-                output_label=out_label,
+                output_label=bgm_target,
             )
         )
+        if ducking_active and ducking_settings is not None:
+            intervals = merge_narration_intervals(narration_clips)
+            duck_expr = build_ducking_volume_expression(
+                intervals,
+                ducking_db=ducking_settings.ducking_db,
+                attack=ducking_settings.attack,
+                release=ducking_settings.release,
+            )
+            chains.append(
+                f"[{bgm_target}]volume='{duck_expr}':eval=frame,"
+                f"atrim=start_sample=0:end_sample={total_samples},"
+                f"asetpts=PTS-STARTPTS[{out_label}]"
+            )
         bus_labels.append(f"[{out_label}]")
         next_input_idx += len(bgm_tracks)
 

@@ -793,7 +793,11 @@ def measure_audio_quality(
     except OSError as exc:
         return _unavailable_quality_report(probe_meta, f"Failed to execute FFmpeg ebur128: {exc}")
 
-    stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace")
+    raw_stderr = proc.stderr
+    if isinstance(raw_stderr, bytes):
+        stderr_text = raw_stderr.decode("utf-8", errors="replace")
+    else:
+        stderr_text = raw_stderr or ""
     if proc.returncode != 0:
         detail = stderr_text.strip() or f"exit code {proc.returncode}"
         return _unavailable_quality_report(
@@ -805,7 +809,10 @@ def measure_audio_quality(
     except ValueError as exc:
         return _unavailable_quality_report(probe_meta, str(exc))
 
-    clipped_samples = _count_clipped_f32_samples(proc.stdout or b"")
+    raw_stdout = proc.stdout
+    clipped_samples = (
+        _count_clipped_f32_samples(raw_stdout) if isinstance(raw_stdout, (bytes, bytearray)) else None
+    )
     meta = probe_meta if isinstance(probe_meta, dict) else {}
     return {
         "available": True,

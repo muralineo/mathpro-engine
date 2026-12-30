@@ -23,6 +23,10 @@ from pipeline.video.assembler import (
     assemble_video,
     validate_existing_video,
 )
+from pipeline.video.audio_quality import (
+    AudioDuckingError,
+    AudioNormalizationConfigError,
+)
 from pipeline.video.audio_tracks import BgmSfxError
 from pipeline.video.ffprobe import VideoAssemblyError
 from pipeline.video.models import VideoManifest, VideoValidationResult
@@ -136,6 +140,22 @@ def format_video_manifest_text(manifest: VideoManifest, manifest_path: Optional[
         s_clips = len(manifest.sfx.get("clips", [])) if manifest.sfx else 0
         m_policy = manifest.audio_mix.get("policy", "silent") if manifest.audio_mix else "silent"
         lines.append(f"Audio mix:  policy={m_policy} | bgm={b_tracks} | sfx={s_clips}")
+    if manifest.audio_ducking and manifest.audio_ducking.get("enabled"):
+        d_active = manifest.audio_ducking.get("active", False)
+        d_db = manifest.audio_ducking.get("ducking_db")
+        d_status = manifest.audio_ducking.get("validation_status", "unknown")
+        lines.append(f"Ducking:    active={d_active} | ducking_db={d_db} dB | status={d_status}")
+    if manifest.audio_normalization and manifest.audio_normalization.get("enabled"):
+        n_target = manifest.audio_normalization.get("target_lufs")
+        n_tp = manifest.audio_normalization.get("target_true_peak")
+        n_status = manifest.audio_normalization.get("validation_status", "unknown")
+        lines.append(f"Loudnorm:   target={n_target} LUFS / TP<={n_tp} dBTP | status={n_status}")
+    if manifest.audio_quality and manifest.audio_quality.get("available"):
+        q_i = manifest.audio_quality.get("integrated_loudness")
+        q_tp = manifest.audio_quality.get("true_peak")
+        q_sp = manifest.audio_quality.get("sample_peak")
+        q_clip = manifest.audio_quality.get("clipped_samples")
+        lines.append(f"Quality:    I={q_i} LUFS | TP={q_tp} dBTP | SP={q_sp} dBFS | clipped={q_clip}")
     if manifest.preserved_existing_output:
         lines.append("Note:       Existing valid output file was preserved.")
     if manifest.error:
@@ -203,7 +223,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             include_bgm=include_audio,
             include_sfx=include_audio,
         )
-    except (SourceFrameError, VideoConfigError, NarrationError, BgmSfxError) as exc:
+    except (
+        SourceFrameError,
+        VideoConfigError,
+        NarrationError,
+        BgmSfxError,
+        AudioDuckingError,
+        AudioNormalizationConfigError,
+    ) as exc:
         if args.json:
             print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
         else:
