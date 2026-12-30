@@ -289,14 +289,24 @@
             }
           }
         },
+        "ducking": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "duckingDb": { "type": "number", "minimum": -60, "maximum": 0, "default": -12.0 },
+            "attack": { "type": "number", "minimum": 0, "maximum": 5.0, "default": 0.2 },
+            "release": { "type": "number", "minimum": 0, "maximum": 10.0, "default": 0.8 }
+          }
+        },
         "normalization": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean", "default": true },
-            "targetLufs": { "type": "number", "default": -16.0 },
-            "truePeak": { "type": "number", "default": -1.5 },
-            "lra": { "type": "number", "default": 11.0 }
+            "targetLufs": { "type": "number", "minimum": -70, "maximum": -5, "default": -16.0 },
+            "truePeak": { "type": "number", "minimum": -9, "maximum": 0, "default": -1.5 },
+            "lra": { "type": "number", "minimum": 1, "maximum": 20, "default": 11.0 }
           }
         },
         "silenceDetection": {

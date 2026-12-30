@@ -34,6 +34,32 @@ class AudioEncodingSettings:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class AudioDuckingSettings:
+    """Validated automatic BGM ducking configuration derived from lesson config."""
+
+    enabled: bool = False
+    ducking_db: float = -12.0
+    attack: float = 0.2
+    release: float = 0.8
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AudioNormalizationSettings:
+    """Validated EBU R128 two-pass loudness normalization configuration."""
+
+    enabled: bool = False
+    target_lufs: float = -16.0
+    true_peak: float = -1.5
+    lra: float = 11.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
 @dataclass
 class AudioProbeMetadata:
     """Normalized metadata extracted from an audio file via FFprobe."""
@@ -309,6 +335,9 @@ class VideoManifest:
     bgm: Dict[str, Any] = field(default_factory=dict)
     sfx: Dict[str, Any] = field(default_factory=dict)
     audio_mix: Dict[str, Any] = field(default_factory=dict)
+    audio_ducking: Dict[str, Any] = field(default_factory=dict)
+    audio_normalization: Dict[str, Any] = field(default_factory=dict)
+    audio_quality: Dict[str, Any] = field(default_factory=dict)
     git_commit_sha: Optional[str] = None
     error: Optional[str] = None
 
