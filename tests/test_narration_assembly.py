@@ -248,8 +248,8 @@ def _make_mock_run(
             if ffprobe_video_rc != 0:
                 return subprocess.CompletedProcess(cmd_list, ffprobe_video_rc, stdout="", stderr="corrupt mp4")
             return subprocess.CompletedProcess(cmd_list, 0, stdout=json.dumps(vid_json), stderr="")
-        # FFmpeg
-        if ffmpeg_rc == 0:
+        # FFmpeg (ignore ebur128 pipe:1 / null measurement invocations)
+        if ffmpeg_rc == 0 and cmd_list[-1] not in ("-", "pipe:1"):
             Path(cmd_list[-1]).write_bytes(b"fake-narrated-mp4")
         return subprocess.CompletedProcess(cmd_list, ffmpeg_rc, stdout="", stderr=ffmpeg_stderr)
 
