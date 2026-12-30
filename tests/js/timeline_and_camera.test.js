@@ -76,7 +76,10 @@ test('CameraManager handles perspective, orthographic, matrix blending, resize, 
 
   cam.setState({ orthoBlend: 0.5 });
   const blendProj = Array.from(cam.getActiveCamera().projectionMatrix.elements);
-  assert.ok(Math.abs(blendProj[0] - (perspProj[0] + orthoProj[0]) * 0.5) < 1e-5);
+  // Distance-normalized homogeneous blend: ae[i] = pe[i]*(1-b) + (oe[i]*dist)*b (dist = 10)
+  const dist = 10;
+  assert.ok(Math.abs(blendProj[0] - (perspProj[0] * 0.5 + orthoProj[0] * dist * 0.5)) < 1e-5);
+  assert.ok(Math.abs(blendProj[0] - perspProj[0]) < 1e-5);
 
   const center = cam.projectToScreen([0, 0, 0], 1280, 720);
   assert.equal(center.visible, true);

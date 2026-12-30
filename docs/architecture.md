@@ -12,6 +12,22 @@ This document describes the reusable JavaScript animation engine introduced in *
 - **Strict 2D / 3D layer separation:** WebGL renders inside `.mp-webgl-layer`, vignette sits in `.mp-vignette`, and HTML/CSS/SVG overlays render inside `.mp-overlay-layer` with per-scene `.mp-scene-overlay` containers.
 - **Extensible without modifying core code:** New visual components register via `ComponentRegistry.register()`, and new animation behaviors register via `AnimationManager.register()`.
 
+### Camera Perspective-to-Orthographic Blend Strategy
+
+`CameraManager` uses **distance-normalized homogeneous projection interpolation**:
+
+```js
+ae[i] = pe[i] * (1 - blend) + (oe[i] * dist) * blend
+```
+
+Because scaling an orthographic projection matrix by a positive scalar (`dist`, the camera-to-target distance) represents the exact same projection in homogeneous coordinates, this keeps `M[0]` and `M[5]` constant at the target plane, preserves exact `[-1, 1]` near/far clipping and monotonic depth, avoids the determinant collapse caused by raw unnormalized element blending, and achieves smooth perspective-to-orthographic flattening across `blend ∈ [0, 1]`.
+
+**Trade-off:** Objects far in front of or behind the target plane shift nonlinearly in `1/w` depth space during mid-blend (`0 < blend < 1`), which is expected for any single-matrix perspective↔orthographic morph. Exact endpoints (`blend = 0` / `blend = 1`) copy the pure perspective or orthographic projection matrices directly.
+
+### Shared Resource Ownership
+
+`disposeObject3D()` skips disposing any Three.js geometry, material, or texture flagged with `userData.shared = true`. Resources loaded via `AssetManager` are automatically marked shared and remain owned by `AssetManager` until evicted or `AssetManager.dispose()` is called.
+
 ---
 
 ## 2. Core Modules (`engine/core/`)
