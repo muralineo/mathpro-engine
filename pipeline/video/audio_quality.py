@@ -20,8 +20,10 @@ import array
 import json
 import math
 import re
+import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -743,18 +745,162 @@ def parse_ebur128_summary(stderr_text: str) -> Dict[str, Optional[float]]:
     }
 
 
-def _count_clipped_f32_samples(pcm_bytes: bytes) -> Optional[int]:
-    """Count float32 PCM samples with magnitude >= 1.0 (digital full scale)."""
-    usable_len = len(pcm_bytes) - (len(pcm_bytes) % 4)
-    if usable_len <= 0:
-        return None
-    samples = array.array("f")
-    samples.frombytes(pcm_bytes[:usable_len])
-    if sys.byteorder != "little":
-        samples.byteswap()
-    if max(samples) < 1.0 and min(samples) > -1.0:
+_PCM_READ_CHUNK_BYTES = 65536
+_STDERR_READ_CHUNK_BYTES = 8192
+_STDERR_TAIL_MAX_BYTES = 65536
+_PROCESS_TERMINATE_TIMEOUT_SEC = 5.0
+
+
+class _InvalidPcmError(ValueError):
+    """Raised when decoded float32 PCM contains non-finite values or invalid framing."""
+
+
+def _scan_f32le_chunk(data: bytes) -> int:
+    """Validate finiteness and count clipped samples (|x| >= 1.0) in aligned f32le bytes."""
+    if not data:
         return 0
-    return sum(1 for x in samples if x >= 1.0 or x <= -1.0)
+    if len(data) % 4 != 0:
+        raise _InvalidPcmError(
+            f"Internal PCM framing error: expected 4-byte-aligned chunk, got {len(data)} bytes."
+        )
+    samples = array.array("f")
+    if samples.itemsize == 4:
+        samples.frombytes(data)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if not math.isfinite(sum(samples)):
+            non_finite = sum(1 for x in samples if not math.isfinite(x))
+            raise _InvalidPcmError(
+                f"Invalid decoded float32 PCM: detected {non_finite} non-finite sample(s) "
+                "(NaN or infinity)."
+            )
+        if max(samples) < 1.0 and min(samples) > -1.0:
+            return 0
+        return sum(1 for x in samples if x >= 1.0 or x <= -1.0)
+
+    clipped = 0
+    non_finite = 0
+    for (x,) in struct.iter_unpack("<f", data):
+        if not math.isfinite(x):
+            non_finite += 1
+        elif x >= 1.0 or x <= -1.0:
+            clipped += 1
+    if non_finite:
+        raise _InvalidPcmError(
+            f"Invalid decoded float32 PCM: detected {non_finite} non-finite sample(s) "
+            "(NaN or infinity)."
+        )
+    return clipped
+
+
+def _count_clipped_f32_stream(
+    stream: Any,
+    *,
+    chunk_size: int = _PCM_READ_CHUNK_BYTES,
+) -> Tuple[Optional[int], int]:
+    """Incrementally count clipped f32le samples from a binary stream without full buffering."""
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be positive (got {chunk_size!r}).")
+
+    remainder = b""
+    clipped_total = 0
+    sample_count = 0
+
+    while True:
+        chunk = stream.read(chunk_size)
+        if not chunk:
+            break
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise _InvalidPcmError(
+                f"Invalid decoded float32 PCM stream chunk type: {type(chunk).__name__}."
+            )
+        buf = remainder + bytes(chunk) if remainder else bytes(chunk)
+        rem_len = len(buf) % 4
+        if rem_len:
+            remainder = buf[-rem_len:]
+            aligned = buf[:-rem_len]
+        else:
+            remainder = b""
+            aligned = buf
+        if aligned:
+            sample_count += len(aligned) // 4
+            clipped_total += _scan_f32le_chunk(aligned)
+
+    if sample_count == 0:
+        return None, len(remainder)
+    return clipped_total, len(remainder)
+
+
+def _drain_stderr_tail(
+    stream: Any,
+    *,
+    max_bytes: int = _STDERR_TAIL_MAX_BYTES,
+    chunk_size: int = _STDERR_READ_CHUNK_BYTES,
+) -> Tuple[bytes, Optional[BaseException]]:
+    """Drain stderr completely while retaining only the trailing ``max_bytes`` bytes."""
+    tail = bytearray()
+    try:
+        while True:
+            chunk = stream.read(chunk_size)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                data = chunk.encode("utf-8", errors="replace")
+            elif isinstance(chunk, (bytes, bytearray, memoryview)):
+                data = bytes(chunk)
+            else:
+                raise TypeError(
+                    f"Unexpected stderr stream chunk type: {type(chunk).__name__}."
+                )
+            if not data:
+                continue
+            if len(data) >= max_bytes:
+                tail = bytearray(data[-max_bytes:])
+            else:
+                tail.extend(data)
+                if len(tail) > max_bytes:
+                    del tail[:-max_bytes]
+    except BaseException as exc:
+        return bytes(tail), exc
+    return bytes(tail), None
+
+
+def _close_stream(stream: Any) -> None:
+    if stream is None:
+        return
+    try:
+        stream.close()
+    except OSError:
+        pass
+
+
+def _terminate_process(
+    proc: Any,
+    *,
+    timeout: float = _PROCESS_TERMINATE_TIMEOUT_SEC,
+) -> None:
+    """Terminate a still-running subprocess cleanly, escalating to kill on timeout."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    except OSError:
+        return
+    try:
+        proc.kill()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
 
 
 def _unavailable_quality_report(
@@ -803,19 +949,98 @@ def measure_audio_quality(
         "pipe:1",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, check=False)
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
     except OSError as exc:
         return _unavailable_quality_report(probe_meta, f"Failed to execute FFmpeg ebur128: {exc}")
 
-    raw_stderr = proc.stderr
-    if isinstance(raw_stderr, bytes):
-        stderr_text = raw_stderr.decode("utf-8", errors="replace")
-    else:
-        stderr_text = raw_stderr or ""
-    if proc.returncode != 0:
-        detail = stderr_text.strip() or f"exit code {proc.returncode}"
+    stderr_result: Dict[str, Any] = {"bytes": b"", "exc": None}
+    stderr_thread: Optional[threading.Thread] = None
+    clipped_samples: Optional[int] = None
+    trailing_bytes = 0
+    pcm_error: Optional[_InvalidPcmError] = None
+    stream_read_error: Optional[OSError] = None
+    returncode: Optional[int] = None
+
+    try:
+        if proc.stderr is not None:
+            def _drain_stderr() -> None:
+                data, exc = _drain_stderr_tail(
+                    proc.stderr,
+                    max_bytes=_STDERR_TAIL_MAX_BYTES,
+                    chunk_size=_STDERR_READ_CHUNK_BYTES,
+                )
+                stderr_result["bytes"] = data
+                stderr_result["exc"] = exc
+
+            stderr_thread = threading.Thread(
+                target=_drain_stderr,
+                name="ffmpeg-ebur128-stderr-drain",
+                daemon=True,
+            )
+            stderr_thread.start()
+
+        try:
+            if proc.stdout is not None:
+                clipped_samples, trailing_bytes = _count_clipped_f32_stream(
+                    proc.stdout,
+                    chunk_size=_PCM_READ_CHUNK_BYTES,
+                )
+        except _InvalidPcmError as exc:
+            pcm_error = exc
+        except OSError as exc:
+            stream_read_error = exc
+        finally:
+            _close_stream(proc.stdout)
+
+        if pcm_error is not None or stream_read_error is not None:
+            _terminate_process(proc)
+            returncode = proc.poll()
+        else:
+            returncode = proc.wait()
+
+        if stderr_thread is not None:
+            stderr_thread.join(timeout=_PROCESS_TERMINATE_TIMEOUT_SEC)
+    finally:
+        _close_stream(proc.stdout)
+        _terminate_process(proc)
+        if stderr_thread is not None and stderr_thread.is_alive():
+            stderr_thread.join(timeout=_PROCESS_TERMINATE_TIMEOUT_SEC)
+        _close_stream(proc.stderr)
+
+    raw_stderr = stderr_result["bytes"]
+    stderr_text = raw_stderr.decode("utf-8", errors="replace") if isinstance(raw_stderr, (bytes, bytearray)) else ""
+
+    if pcm_error is not None:
+        return _unavailable_quality_report(probe_meta, str(pcm_error))
+
+    if stream_read_error is not None:
+        return _unavailable_quality_report(
+            probe_meta,
+            f"Failed to read FFmpeg ebur128 PCM stream: {stream_read_error}",
+        )
+
+    if stderr_result["exc"] is not None:
+        return _unavailable_quality_report(
+            probe_meta,
+            f"Failed to read FFmpeg ebur128 stderr output: {stderr_result['exc']}",
+        )
+
+    if returncode != 0:
+        detail = stderr_text.strip() or f"exit code {returncode}"
         return _unavailable_quality_report(
             probe_meta, f"FFmpeg ebur128 measurement failed: {detail}"
+        )
+
+    if trailing_bytes != 0:
+        return _unavailable_quality_report(
+            probe_meta,
+            f"Invalid decoded float32 PCM stream: truncated trailing sample "
+            f"({trailing_bytes} leftover byte(s)).",
         )
 
     try:
@@ -823,10 +1048,6 @@ def measure_audio_quality(
     except ValueError as exc:
         return _unavailable_quality_report(probe_meta, str(exc))
 
-    raw_stdout = proc.stdout
-    clipped_samples = (
-        _count_clipped_f32_samples(raw_stdout) if isinstance(raw_stdout, (bytes, bytearray)) else None
-    )
     meta = probe_meta if isinstance(probe_meta, dict) else {}
     return {
         "available": True,

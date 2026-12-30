@@ -10,7 +10,9 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+import tracemalloc
 import unittest
 import wave
 from pathlib import Path
@@ -29,6 +31,8 @@ from pipeline.video.audio_quality import (
     DUCKING_CONTROL_SOURCE,
     DUCKING_POLICY,
     NORMALIZATION_PROCESSING_MODE,
+    _PCM_READ_CHUNK_BYTES,
+    _scan_f32le_chunk,
     AudioDuckingError,
     AudioNormalizationConfigError,
     AudioNormalizationExecutionError,
@@ -40,6 +44,7 @@ from pipeline.video.audio_quality import (
     evaluate_audio_quality,
     load_and_validate_ducking,
     load_and_validate_normalization,
+    measure_audio_quality,
     merge_narration_intervals,
     parse_ebur128_summary,
     parse_loudnorm_json,
@@ -788,6 +793,382 @@ class TestAudioQualityRealFFmpegIntegration(unittest.TestCase):
             self.assertTrue(disk["current_output"]["verified"])
             self.assertNotIn("audio_quality", disk["current_output"])
             self.assertEqual(list(full_out.glob(".*.tmp.*.mp4")), [])
+
+
+class _ChunkedReader:
+    """Minimal binary stream returning pre-split or generated chunks and recording read sizes."""
+
+    def __init__(self, chunks) -> None:
+        self._iter = iter(chunks)
+        self.read_sizes: List[int] = []
+        self.closed = False
+
+    def read(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        if self.closed:
+            raise ValueError("I/O operation on closed stream")
+        try:
+            return next(self._iter)
+        except StopIteration:
+            return b""
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakePopen:
+    """Minimal subprocess.Popen double for streaming measure_audio_quality() tests."""
+
+    def __init__(
+        self,
+        stdout_stream: _ChunkedReader,
+        stderr_bytes: bytes,
+        *,
+        returncode: int = 0,
+        initially_running: bool = False,
+        timeout_on_first_wait: bool = False,
+    ) -> None:
+        self.stdout = stdout_stream
+        self.stderr = _ChunkedReader([stderr_bytes]) if stderr_bytes else _ChunkedReader([])
+        self._final_returncode = returncode
+        self._running = initially_running
+        self._timeout_on_first_wait = timeout_on_first_wait
+        self.terminate_called = False
+        self.kill_called = False
+        self.wait_calls: List[Optional[float]] = []
+
+    def poll(self) -> Optional[int]:
+        return None if self._running else self._final_returncode
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        self.wait_calls.append(timeout)
+        if self._timeout_on_first_wait:
+            self._timeout_on_first_wait = False
+            raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 0.0)
+        self._running = False
+        return self._final_returncode
+
+    def terminate(self) -> None:
+        self.terminate_called = True
+        if not self._timeout_on_first_wait:
+            self._running = False
+
+    def kill(self) -> None:
+        self.kill_called = True
+        self._running = False
+
+
+class TestStreamingAudioQualityMeasurement(unittest.TestCase):
+    _PROBE_META = {
+        "audio_duration": 6.0,
+        "audio_sample_rate": 48000,
+        "audio_channel_layout": "stereo",
+    }
+
+    def test_pcm_processed_incrementally_not_buffered(self) -> None:
+        chunk_bytes = _PCM_READ_CHUNK_BYTES  # 64 KiB
+        chunk_count = 256  # 16 MiB total f32le PCM
+        samples_per_chunk = chunk_bytes // 4
+        quiet_chunk = struct.pack("<f", 0.25) * samples_per_chunk
+        clipped_indices = {
+            0: 2,
+            127: 3,
+            255: 1,
+        }
+        expected_clipped = sum(clipped_indices.values())
+
+        def _make_chunks():
+            for idx in range(chunk_count):
+                count = clipped_indices.get(idx, 0)
+                if count == 0:
+                    yield quiet_chunk
+                else:
+                    buf = bytearray(quiet_chunk)
+                    for pos in range(count):
+                        val = 1.0 if pos % 2 == 0 else -1.25
+                        struct.pack_into("<f", buf, pos * 4, val)
+                    yield bytes(buf)
+
+        stderr_bytes = _sample_ebur128_stderr(
+            integrated="-16.0", lra="4.5", sample_peak="0.0", true_peak="0.2"
+        ).encode("utf-8")
+        stdout_reader = _ChunkedReader(_make_chunks())
+        fake_proc = _FakePopen(stdout_reader, stderr_bytes, returncode=0)
+
+        tracemalloc.start()
+        try:
+            with mock.patch(
+                "pipeline.video.audio_quality.subprocess.Popen",
+                return_value=fake_proc,
+            ) as mock_popen, mock.patch(
+                "pipeline.video.audio_quality.subprocess.run",
+                side_effect=AssertionError("subprocess.run must not be called"),
+            ):
+                report = measure_audio_quality(
+                    Path("dummy.mp4"),
+                    ffmpeg_binary="ffmpeg",
+                    probe_meta=self._PROBE_META,
+                )
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        mock_popen.assert_called_once()
+        self.assertTrue(all(0 < s <= _PCM_READ_CHUNK_BYTES for s in stdout_reader.read_sizes))
+        self.assertGreaterEqual(len(stdout_reader.read_sizes), chunk_count)
+        self.assertLess(
+            peak_bytes,
+            4 * 1024 * 1024,
+            msg=f"Expected bounded memory usage (<4 MiB) for 16 MiB stream, got {peak_bytes} bytes",
+        )
+        self.assertTrue(fake_proc.stdout.closed)
+        self.assertTrue(fake_proc.stderr.closed)
+        self.assertEqual(
+            report,
+            {
+                "available": True,
+                "integrated_loudness": -16.0,
+                "loudness_range": 4.5,
+                "true_peak": 0.2,
+                "sample_peak": 0.0,
+                "clipped_samples": expected_clipped,
+                "duration": 6.0,
+                "sample_rate": 48000,
+                "channel_layout": "stereo",
+                "validation_status": "measured",
+                "checks": {},
+                "warnings": [],
+                "errors": [],
+                "error": None,
+            },
+        )
+
+    def test_float32_samples_crossing_chunk_boundaries_and_little_endian(self) -> None:
+        samples = [0.0, 0.5, -0.999, 1.0, -1.0, 0.25, 1.25, -1.75, 0.9999, -0.5]
+        # Verify each clipped value differs sharply under big-endian interpretation.
+        raw_stream = b"".join(struct.pack("<f", s) for s in samples)
+        pattern = [1, 2, 1, 3, 5, 2, 2, 1, 1, 1, 1, 7, 3]
+        chunks: List[bytes] = []
+        offset = 0
+        idx = 0
+        while offset < len(raw_stream):
+            step = pattern[idx % len(pattern)]
+            chunks.append(raw_stream[offset : offset + step])
+            offset += step
+            idx += 1
+
+        stderr_bytes = _sample_ebur128_stderr().encode("utf-8")
+        fake_proc = _FakePopen(_ChunkedReader(chunks), stderr_bytes, returncode=0)
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=fake_proc):
+            report = measure_audio_quality(
+                Path("boundary.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(report["available"])
+        self.assertEqual(report["clipped_samples"], 4)
+
+        # Simulate big-endian host byteswap path: byteswap native float32 samples before scanning.
+        be_like = bytearray()
+        for s in samples:
+            b = struct.pack(">f", s) if sys.byteorder == "little" else struct.pack("<f", s)
+            be_like.extend(b)
+        with mock.patch("pipeline.video.audio_quality.sys.byteorder", "big"):
+            self.assertEqual(_scan_f32le_chunk(bytes(be_like)), 4)
+
+        # Truncated trailing bytes (2 leftover bytes) with exit code 0 -> invalid PCM report.
+        truncated_proc = _FakePopen(
+            _ChunkedReader([raw_stream + b"\x00\x01"]),
+            stderr_bytes,
+            returncode=0,
+        )
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=truncated_proc):
+            trunc_report = measure_audio_quality(
+                Path("truncated.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertFalse(trunc_report["available"])
+        self.assertEqual(trunc_report["validation_status"], "unavailable")
+        self.assertIsNone(trunc_report["clipped_samples"])
+        self.assertIn("truncated", trunc_report["error"].lower())
+
+    def test_clipped_samples_and_empty_pcm_semantics(self) -> None:
+        norm = AudioNormalizationSettings(enabled=True, target_lufs=-16.0, true_peak=-1.5, lra=11.0)
+        stderr_bytes = _sample_ebur128_stderr(
+            integrated="-16.0", lra="3.0", sample_peak="-1.6", true_peak="-1.6"
+        ).encode("utf-8")
+
+        # Clean stream (0 clipped)
+        clean_bytes = struct.pack("<4f", 0.0, 0.5, -0.5, 0.999)
+        clean_proc = _FakePopen(_ChunkedReader([clean_bytes]), stderr_bytes, returncode=0)
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=clean_proc):
+            clean_report = measure_audio_quality(
+                Path("clean.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(clean_report["available"])
+        self.assertEqual(clean_report["clipped_samples"], 0)
+        clean_eval = evaluate_audio_quality(
+            clean_report, normalization_settings=norm, normalization_active=True
+        )
+        self.assertEqual(clean_eval["validation_status"], "succeeded")
+        self.assertTrue(clean_eval["checks"]["no_clipped_samples"])
+
+        # Clipped stream (|x| >= 1.0)
+        clipped_bytes = struct.pack("<5f", 0.2, 1.0, -1.0, 1.5, -0.3)
+        clip_proc = _FakePopen(_ChunkedReader([clipped_bytes]), stderr_bytes, returncode=0)
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=clip_proc):
+            clip_report = measure_audio_quality(
+                Path("clip.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(clip_report["available"])
+        self.assertEqual(clip_report["clipped_samples"], 3)
+        clip_eval_on = evaluate_audio_quality(
+            clip_report, normalization_settings=norm, normalization_active=True
+        )
+        self.assertEqual(clip_eval_on["validation_status"], "failed")
+        self.assertFalse(clip_eval_on["checks"]["no_clipped_samples"])
+        clip_eval_off = evaluate_audio_quality(
+            clip_report, normalization_settings=norm, normalization_active=False
+        )
+        self.assertEqual(clip_eval_off["validation_status"], "measured")
+        self.assertTrue(any("clipped" in w.lower() for w in clip_eval_off["warnings"]))
+
+        # Empty stdout with valid stderr summary
+        empty_proc = _FakePopen(_ChunkedReader([]), stderr_bytes, returncode=0)
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=empty_proc):
+            empty_report = measure_audio_quality(
+                Path("empty.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(empty_report["available"])
+        self.assertIsNone(empty_report["clipped_samples"])
+
+    def test_invalid_non_finite_pcm_samples_rejected(self) -> None:
+        norm = AudioNormalizationSettings(enabled=True, target_lufs=-16.0, true_peak=-1.5, lra=11.0)
+        stderr_bytes = _sample_ebur128_stderr().encode("utf-8")
+        nan_bytes = struct.pack("<f", float("nan"))
+        cases = [
+            ("nan_mid", [struct.pack("<4f", 0.0, 0.25, float("nan"), -0.25)]),
+            ("nan_split", [struct.pack("<f", 0.1) + nan_bytes[:2], nan_bytes[2:] + struct.pack("<f", -0.1)]),
+            ("pos_inf", [struct.pack("<3f", 0.1, float("inf"), 0.2)]),
+            ("neg_inf", [struct.pack("<3f", 0.1, float("-inf"), 0.2)]),
+            ("pos_and_neg_inf", [struct.pack("<2f", float("inf"), float("-inf"))]),
+        ]
+        for label, chunks in cases:
+            with self.subTest(case=label):
+                fake_proc = _FakePopen(
+                    _ChunkedReader(chunks),
+                    stderr_bytes,
+                    returncode=0,
+                    initially_running=True,
+                )
+                with mock.patch(
+                    "pipeline.video.audio_quality.subprocess.Popen", return_value=fake_proc
+                ):
+                    report = measure_audio_quality(
+                        Path("invalid.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+                    )
+                self.assertFalse(report["available"])
+                self.assertEqual(report["validation_status"], "unavailable")
+                self.assertIsNone(report["clipped_samples"])
+                self.assertIsNotNone(report["error"])
+                self.assertIn("non-finite", report["error"].lower())
+                self.assertEqual(report["errors"], [report["error"]])
+                self.assertTrue(fake_proc.terminate_called)
+                self.assertTrue(fake_proc.stdout.closed)
+                self.assertTrue(fake_proc.stderr.closed)
+
+                eval_norm = evaluate_audio_quality(
+                    report, normalization_settings=norm, normalization_active=True
+                )
+                self.assertEqual(eval_norm["validation_status"], "failed")
+                eval_no_norm = evaluate_audio_quality(
+                    report, normalization_settings=norm, normalization_active=False
+                )
+                self.assertEqual(eval_no_norm["validation_status"], "unavailable")
+
+    def test_ffmpeg_failure_cleanup_and_concurrent_real_pipe_draining(self) -> None:
+        # 1. Non-zero exit code with partial unaligned stdout reports FFmpeg failure (not truncation).
+        fail_proc = _FakePopen(
+            _ChunkedReader([b"\x01\x02"]),
+            b"decoder boom\n",
+            returncode=1,
+        )
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=fail_proc):
+            fail_report = measure_audio_quality(
+                Path("bad.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertFalse(fail_report["available"])
+        self.assertIn("decoder boom", fail_report["error"])
+        self.assertTrue(fail_proc.stdout.closed)
+        self.assertTrue(fail_proc.stderr.closed)
+
+        # 2. Popen raising OSError returns unavailable report.
+        with mock.patch(
+            "pipeline.video.audio_quality.subprocess.Popen",
+            side_effect=OSError("ffmpeg missing"),
+        ):
+            oserr_report = measure_audio_quality(
+                Path("missing.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertFalse(oserr_report["available"])
+        self.assertIn("ffmpeg missing", oserr_report["error"])
+
+        # 3. Terminate timeout escalates to kill() and closes pipes.
+        hung_proc = _FakePopen(
+            _ChunkedReader([struct.pack("<f", float("nan"))]),
+            _sample_ebur128_stderr().encode("utf-8"),
+            returncode=0,
+            initially_running=True,
+            timeout_on_first_wait=True,
+        )
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=hung_proc):
+            hung_report = measure_audio_quality(
+                Path("hung.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertFalse(hung_report["available"])
+        self.assertTrue(hung_proc.terminate_called)
+        self.assertTrue(hung_proc.kill_called)
+        self.assertTrue(hung_proc.stdout.closed)
+        self.assertTrue(hung_proc.stderr.closed)
+
+        # 4. Real OS pipes: interleave >256 KiB stderr + valid Summary with >512 KiB stdout PCM.
+        child_code = (
+            "import struct, sys\n"
+            "line = b'[Parsed_ebur128_0 @ 0x1] t: 1.0  I: -16.0 LUFS  M: -16.0  LRA: 4.0 LU\\n'\n"
+            "pcm_quiet = struct.pack('<f', 0.2) * 1024\n"
+            "pcm_clip = struct.pack('<4f', 1.0, -1.0, 1.5, 0.1)\n"
+            "for i in range(130):\n"
+            "    sys.stderr.buffer.write(line * 30)\n"
+            "    sys.stderr.buffer.flush()\n"
+            "    sys.stdout.buffer.write(pcm_quiet)\n"
+            "    if i in (0, 64, 129):\n"
+            "        sys.stdout.buffer.write(pcm_clip)\n"
+            "    sys.stdout.buffer.flush()\n"
+            "summary = (\n"
+            "    '[Parsed_ebur128_0 @ 0x1] Summary:\\n\\n'\n"
+            "    '  Integrated loudness:\\n    I:         -16.2 LUFS\\n\\n'\n"
+            "    '  Loudness range:\\n    LRA:         3.8 LU\\n\\n'\n"
+            "    '  Sample peak:\\n    Peak:      -1.2 dBFS\\n\\n'\n"
+            "    '  True peak:\\n    Peak:      -1.0 dBFS\\n'\n"
+            ").encode('utf-8')\n"
+            "sys.stderr.buffer.write(summary)\n"
+            "sys.stderr.buffer.flush()\n"
+        )
+        real_popen = subprocess.Popen
+
+        def _spawn_interleaved(_cmd, **kwargs):
+            return real_popen([sys.executable, "-c", child_code], **kwargs)
+
+        with mock.patch(
+            "pipeline.video.audio_quality.subprocess.Popen",
+            side_effect=_spawn_interleaved,
+        ):
+            pipe_report = measure_audio_quality(
+                Path("realpipe.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(pipe_report["available"], msg=pipe_report.get("error"))
+        self.assertAlmostEqual(pipe_report["integrated_loudness"], -16.2)
+        self.assertAlmostEqual(pipe_report["loudness_range"], 3.8)
+        self.assertAlmostEqual(pipe_report["sample_peak"], -1.2)
+        self.assertAlmostEqual(pipe_report["true_peak"], -1.0)
+        self.assertEqual(pipe_report["clipped_samples"], 9)
 
 
 if __name__ == "__main__":
