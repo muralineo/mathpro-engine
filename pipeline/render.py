@@ -20,6 +20,16 @@ from pipeline.renderer.frame_renderer import (
     render_lesson,
 )
 from pipeline.renderer.models import RenderManifest
+from pipeline.video.assembler import (
+    SUPPORTED_CODECS,
+    SUPPORTED_PIXEL_FORMATS,
+    SUPPORTED_PRESETS,
+    SourceFrameError,
+    VideoConfigError,
+    assemble_video,
+    validate_existing_video,
+)
+from pipeline.video.ffprobe import VideoAssemblyError
 
 
 def _positive_int(raw: str) -> int:
@@ -52,6 +62,16 @@ def _quality_int(raw: str) -> int:
     return value
 
 
+def _crf_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected an integer in 0..51, got '{raw}'.") from exc
+    if not (0 <= value <= 51):
+        raise argparse.ArgumentTypeError(f"CRF must be between 0 and 51, got {value}.")
+    return value
+
+
 def _extract_cli_target(raw_argv: Sequence[str]) -> tuple[Optional[str], Optional[str], str]:
     """Leniently extract (config_path, output_dir, player_html) from raw CLI args."""
     probe = argparse.ArgumentParser(add_help=False)
@@ -67,6 +87,16 @@ def _extract_cli_target(raw_argv: Sequence[str]) -> tuple[Optional[str], Optiona
     probe.add_argument("--player-html", default="index.html")
     probe.add_argument("--chrome-binary", default=None)
     probe.add_argument("--no-sandbox", action="store_true")
+    probe.add_argument("--assemble", action="store_true")
+    probe.add_argument("--assemble-only", action="store_true")
+    probe.add_argument("--validate-video", action="store_true")
+    probe.add_argument("--video-output", default=None)
+    probe.add_argument("--codec", default=None)
+    probe.add_argument("--pixel-format", default=None)
+    probe.add_argument("--crf", default=None)
+    probe.add_argument("--preset", default=None)
+    probe.add_argument("--ffmpeg-binary", default=None)
+    probe.add_argument("--ffprobe-binary", default=None)
     probe.add_argument("--json", action="store_true")
     try:
         ns, _ = probe.parse_known_args(list(raw_argv))
@@ -87,14 +117,18 @@ class _RenderArgumentParser(argparse.ArgumentParser):
         return super().parse_args(self._raw_argv, namespace)
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        config_path, output_dir, player_html = _extract_cli_target(self._raw_argv)
-        if config_path:
-            invalidate_stale_manifest_for_config(
-                config_path,
-                output_dir=output_dir,
-                error_message=f"Invalid CLI arguments: {message}",
-                player_html=player_html,
-            )
+        is_video_only_mode = any(
+            flag in self._raw_argv for flag in ("--assemble-only", "--validate-video")
+        )
+        if not is_video_only_mode:
+            config_path, output_dir, player_html = _extract_cli_target(self._raw_argv)
+            if config_path:
+                invalidate_stale_manifest_for_config(
+                    config_path,
+                    output_dir=output_dir,
+                    error_message=f"Invalid CLI arguments: {message}",
+                    player_html=player_html,
+                )
         super().error(message)
 
 
@@ -170,6 +204,60 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable Chrome sandbox (explicit opt-in for restricted containers without user namespaces only).",
     )
     parser.add_argument(
+        "--assemble",
+        action="store_true",
+        help="Stage 4.2: Assemble and FFprobe-validate an MP4 after frame rendering succeeds.",
+    )
+    parser.add_argument(
+        "--assemble-only",
+        action="store_true",
+        help="Stage 4.2: Skip browser rendering and assemble MP4 from an existing validated render_manifest.json.",
+    )
+    parser.add_argument(
+        "--validate-video",
+        action="store_true",
+        help="Stage 4.2: Skip rendering/encoding and validate an existing MP4 output with FFprobe.",
+    )
+    parser.add_argument(
+        "--video-output",
+        default=None,
+        help="Stage 4.2: Optional destination MP4 path (defaults to <output-dir>/<lesson_id>/<lesson_id>.mp4).",
+    )
+    parser.add_argument(
+        "--codec",
+        choices=SUPPORTED_CODECS,
+        default=None,
+        help="Stage 4.2: Override video codec (default: lesson config or libx264).",
+    )
+    parser.add_argument(
+        "--pixel-format",
+        choices=SUPPORTED_PIXEL_FORMATS,
+        default=None,
+        help="Stage 4.2: Override output pixel format (default: lesson config or yuv420p).",
+    )
+    parser.add_argument(
+        "--crf",
+        type=_crf_int,
+        default=None,
+        help="Stage 4.2: Override CRF quality value from 0 to 51 (default: lesson config or 18).",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=SUPPORTED_PRESETS,
+        default=None,
+        help="Stage 4.2: Override FFmpeg encoding preset (default: lesson config or medium).",
+    )
+    parser.add_argument(
+        "--ffmpeg-binary",
+        default=None,
+        help="Stage 4.2: Optional explicit path to the ffmpeg executable.",
+    )
+    parser.add_argument(
+        "--ffprobe-binary",
+        default=None,
+        help="Stage 4.2: Optional explicit path to the ffprobe executable.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit the final render manifest as JSON to stdout.",
@@ -194,10 +282,90 @@ def format_manifest_text(manifest: RenderManifest, manifest_path: Optional[Path]
     return "\n".join(lines)
 
 
+def _resolve_lesson_output_dir(config_path: str | Path, output_dir: Optional[str | Path]) -> Path:
+    cfg_path = Path(config_path).resolve()
+    if not cfg_path.is_file():
+        raise SourceFrameError(f"Lesson configuration file does not exist: {cfg_path}")
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SourceFrameError(f"Failed to parse lesson configuration '{cfg_path}': {exc}") from exc
+    lesson_id = cfg.get("id") if isinstance(cfg, dict) else None
+    if not isinstance(lesson_id, str) or not lesson_id.strip():
+        raise SourceFrameError(f"Lesson configuration '{cfg_path}' is missing a valid 'id'.")
+    if "/" in lesson_id or "\\" in lesson_id or ".." in lesson_id:
+        raise SourceFrameError(f"Unsafe lesson id in '{cfg_path}': {lesson_id!r}.")
+    output_root = (
+        Path(output_dir).resolve()
+        if output_dir is not None
+        else Path(__file__).resolve().parent.parent / "output"
+    )
+    return output_root / lesson_id
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(raw_argv)
+
+    mode_flags = [args.assemble, args.assemble_only, args.validate_video]
+    if sum(bool(flag) for flag in mode_flags) > 1:
+        parser.error("Options --assemble, --assemble-only, and --validate-video are mutually exclusive.")
+
+    output_root = (
+        Path(args.output_dir).resolve()
+        if args.output_dir is not None
+        else Path(__file__).resolve().parent.parent / "output"
+    )
+
+    if args.assemble_only or args.validate_video:
+        from pipeline.assemble import format_validation_text, format_video_manifest_text
+
+        try:
+            lesson_output_dir = _resolve_lesson_output_dir(args.config_path, args.output_dir)
+            if args.validate_video:
+                val_result = validate_existing_video(
+                    lesson_output_dir,
+                    video_path=args.video_output,
+                    codec=args.codec,
+                    pixel_format=args.pixel_format,
+                    ffprobe_binary=args.ffprobe_binary,
+                )
+                if args.json:
+                    print(json.dumps(val_result.to_dict(), indent=2))
+                else:
+                    print(format_validation_text(val_result))
+                return 0 if val_result.valid else 1
+
+            video_manifest = assemble_video(
+                lesson_output_dir,
+                output_path=args.video_output,
+                codec=args.codec,
+                pixel_format=args.pixel_format,
+                crf=args.crf,
+                preset=args.preset,
+                ffmpeg_binary=args.ffmpeg_binary,
+                ffprobe_binary=args.ffprobe_binary,
+            )
+        except (SourceFrameError, VideoConfigError, RenderConfigError) as exc:
+            if args.json:
+                print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+            else:
+                print(f"Video assembly configuration error: {exc}", file=sys.stderr)
+            return 2
+        except (VideoAssemblyError, Exception) as exc:
+            if args.json:
+                print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+            else:
+                print(f"Video assembly failed: {exc}", file=sys.stderr)
+            return 1
+
+        video_manifest_path = lesson_output_dir / "video_manifest.json"
+        if args.json:
+            print(json.dumps(video_manifest.to_dict(), indent=2))
+        else:
+            print(format_video_manifest_text(video_manifest, video_manifest_path))
+        return 0 if video_manifest.status == "succeeded" else 1
 
     try:
         manifest = render_lesson(
@@ -227,19 +395,61 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Render failed: {exc}", file=sys.stderr)
         return 1
 
-    output_root = (
-        Path(args.output_dir).resolve()
-        if args.output_dir is not None
-        else Path(__file__).resolve().parent.parent / "output"
-    )
     manifest_path = output_root / manifest.lesson_id / "render_manifest.json"
 
+    if manifest.status != "succeeded" or not args.assemble:
+        if args.json:
+            print(json.dumps(manifest.to_dict(), indent=2))
+        else:
+            print(format_manifest_text(manifest, manifest_path))
+        return 0 if manifest.status == "succeeded" else 1
+
+    from pipeline.assemble import format_video_manifest_text
+
+    lesson_output_dir = output_root / manifest.lesson_id
+    try:
+        video_manifest = assemble_video(
+            lesson_output_dir,
+            output_path=args.video_output,
+            codec=args.codec,
+            pixel_format=args.pixel_format,
+            crf=args.crf,
+            preset=args.preset,
+            ffmpeg_binary=args.ffmpeg_binary,
+            ffprobe_binary=args.ffprobe_binary,
+        )
+    except (SourceFrameError, VideoConfigError) as exc:
+        if args.json:
+            print(json.dumps({"status": "failed", "render": manifest.to_dict(), "error": str(exc)}, indent=2))
+        else:
+            print(format_manifest_text(manifest, manifest_path))
+            print(f"Video assembly configuration error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        if args.json:
+            print(json.dumps({"status": "failed", "render": manifest.to_dict(), "error": str(exc)}, indent=2))
+        else:
+            print(format_manifest_text(manifest, manifest_path))
+            print(f"Video assembly failed: {exc}", file=sys.stderr)
+        return 1
+
+    video_manifest_path = lesson_output_dir / "video_manifest.json"
     if args.json:
-        print(json.dumps(manifest.to_dict(), indent=2))
+        print(
+            json.dumps(
+                {
+                    "status": video_manifest.status,
+                    "render": manifest.to_dict(),
+                    "video": video_manifest.to_dict(),
+                },
+                indent=2,
+            )
+        )
     else:
         print(format_manifest_text(manifest, manifest_path))
-
-    return 0 if manifest.status == "succeeded" else 1
+        print("")
+        print(format_video_manifest_text(video_manifest, video_manifest_path))
+    return 0 if video_manifest.status == "succeeded" else 1
 
 
 if __name__ == "__main__":
