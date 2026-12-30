@@ -183,16 +183,16 @@
             "at": 0.0,
             "duration": 2.0,
             "ease": "power2.inOut",
-            "position": [-1.2, 0.5, 11.4],
-            "target": [-0.8, 0.3, 0.0],
+            "position": [0.4, 0.5, 13.0],
+            "target": [0.4, 0.3, 0.0],
             "orthoBlend": 0.95
           },
           {
             "at": 2.5,
             "duration": 5.2,
             "ease": "sine.inOut",
-            "position": [0.2, 0.6, 11.6],
-            "target": [-0.5, 0.3, 0.0],
+            "position": [0.6, 0.6, 13.0],
+            "target": [0.5, 0.3, 0.0],
             "orthoBlend": 0.85
           }
         ]
@@ -208,11 +208,11 @@
           "type": "graph_chart",
           "props": {
             "chartType": "function",
-            "width": 8.2,
-            "height": 4.4,
+            "width": 7.0,
+            "height": 4.2,
             "xRange": [-4.5, 4.5],
-            "yScale": 1.15,
-            "position": [-2.2, 0.55, 0.0],
+            "yScale": 1.1,
+            "position": [-2.8, 0.55, 0.0],
             "series": [
               { "fn": "sin", "color": "cyan", "params": { "amplitude": 1.4, "frequency": 1.1 } },
               { "fn": "quadratic", "color": "orange", "params": { "a": 0.14, "b": 0, "c": -1.1 } }

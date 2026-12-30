@@ -109,6 +109,7 @@ export class Diagram extends BaseComponent {
       points: '0 0, 10 3.5, 0 7',
       fill: arrowColor
     });
+    this._arrowPolygon = polygon;
     marker.appendChild(polygon);
     defs.appendChild(marker);
     svg.appendChild(defs);
@@ -118,6 +119,9 @@ export class Diagram extends BaseComponent {
     const nodeH = this.props.nodeHeight ?? 84;
     this.edgeElements = [];
     this.nodeElements = [];
+    this._svgEdgeLines = [];
+    this._svgEdgeLabels = [];
+    this._svgNodes = [];
 
     for (const node of this.props.nodes) {
       nodesById.set(node.id, node);
@@ -153,6 +157,7 @@ export class Diagram extends BaseComponent {
       });
       svg.appendChild(line);
       this.edgeElements.push(line);
+      this._svgEdgeLines.push({ el: line, colorKey: edge.color || this.props.edgeColor || 'cyan' });
 
       if (edge.label) {
         const lbl = createSvgEl(doc, 'text', {
@@ -166,6 +171,7 @@ export class Diagram extends BaseComponent {
         lbl.textContent = edge.label;
         svg.appendChild(lbl);
         this.edgeElements.push(lbl);
+        this._svgEdgeLabels.push(lbl);
       }
     }
 
@@ -200,8 +206,9 @@ export class Diagram extends BaseComponent {
       title.textContent = node.label || node.id;
       g.appendChild(title);
 
+      let subEl = null;
       if (node.subtitle) {
-        const sub = createSvgEl(doc, 'text', {
+        subEl = createSvgEl(doc, 'text', {
           x: nodeW * 0.5,
           y: nodeH * 0.72,
           'text-anchor': 'middle',
@@ -209,12 +216,13 @@ export class Diagram extends BaseComponent {
           'font-size': 14,
           'font-weight': 500
         });
-        sub.textContent = node.subtitle;
-        g.appendChild(sub);
+        subEl.textContent = node.subtitle;
+        g.appendChild(subEl);
       }
 
       svg.appendChild(g);
       this.nodeElements.push(g);
+      this._svgNodes.push({ rect, title, sub: subEl, colorKey: node.color || 'primary' });
     }
 
     wrap.appendChild(svg);
@@ -263,6 +271,28 @@ export class Diagram extends BaseComponent {
     }
 
     this.object3D = group;
+  }
+
+  applyTheme(_theme, themeManager) {
+    if (this.mode === '3d') return;
+    if (this._arrowPolygon) {
+      this._arrowPolygon.setAttribute('fill', themeManager.resolveColor(this.props.edgeColor || 'cyan'));
+    }
+    for (const item of this._svgEdgeLines || []) {
+      item.el.setAttribute('stroke', themeManager.resolveColor(item.colorKey));
+    }
+    for (const lbl of this._svgEdgeLabels || []) {
+      lbl.setAttribute('fill', themeManager.resolveColor('textMuted'));
+    }
+    const surface = themeManager.resolveColor('surface');
+    const textCol = themeManager.resolveColor('text');
+    const mutedCol = themeManager.resolveColor('textMuted');
+    for (const node of this._svgNodes || []) {
+      node.rect.setAttribute('fill', surface);
+      node.rect.setAttribute('stroke', themeManager.resolveColor(node.colorKey));
+      node.title.setAttribute('fill', textCol);
+      if (node.sub) node.sub.setAttribute('fill', mutedCol);
+    }
   }
 
   update() {

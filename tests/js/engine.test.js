@@ -91,12 +91,16 @@ test('ThemeManager loads dark, Pythagorean classic, light, and custom themes', a
   assert.equal(tm.resolveColor('orange'), '#FB923C');
   assert.equal(tm.resolveColor('green'), '#34D399');
 
-  // Switch to light mode and confirm DOM CSS vars + Three.js background update
+  // Switch to light mode and confirm DOM CSS vars + Three.js background + SVG diagram update
   engine.setTheme('mathpro-light');
   assert.equal(tm.getCurrentTheme().mode, 'light');
   assert.equal(engine.stageEl.getAttribute('data-mp-theme-mode'), 'light');
   assert.equal(engine.stageEl.style.getPropertyValue('--mp-bg'), '#F8FAFC');
   assert.equal(`#${engine.scene.background.getHexString()}`, '#eef2f7');
+  const diag = engine.sceneManager.getComponent('scene3_diagram_architecture', 'diagram-s3');
+  assert.ok(diag && diag._svgNodes.length === 3);
+  assert.equal(diag._svgNodes[0].rect.getAttribute('fill'), 'rgba(255, 255, 255, 0.92)');
+  assert.equal(diag._svgNodes[0].title.getAttribute('fill'), '#0F172A');
 
   // Register custom theme extending light theme
   tm.registerTheme('chalk-studio', {
