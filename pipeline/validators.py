@@ -9,6 +9,7 @@ Design rules:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -93,6 +94,90 @@ class ValidationReport:
             "summary": self.summary,
             "issues": [i.to_dict() for i in self.issues],
         }
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute the lowercase hexadecimal SHA-256 digest of a file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_baseline_manifest(
+    manifest_path: Path,
+    baseline_dir: Optional[Path] = None,
+) -> List[str]:
+    """Verify baseline files and their SHA-256 digests against a JSON manifest.
+
+    Returns a list of error strings; an empty list indicates the baseline is intact.
+    """
+    errors: List[str] = []
+    if not manifest_path.is_file():
+        return [f"Baseline manifest not found: {manifest_path}"]
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"Failed to read baseline manifest '{manifest_path}': {exc}"]
+
+    if not isinstance(manifest, dict):
+        return [f"Baseline manifest root must be a JSON object: {manifest_path}"]
+
+    if manifest.get("algorithm") != "sha256":
+        return [f"Unsupported manifest algorithm '{manifest.get('algorithm')}' (expected 'sha256')."]
+
+    expected_files = manifest.get("files")
+    if not isinstance(expected_files, dict) or not expected_files:
+        return ["Baseline manifest 'files' must be a non-empty object mapping filenames to SHA-256 digests."]
+
+    if baseline_dir is None:
+        rel_dir = manifest.get("baselineDir")
+        if not isinstance(rel_dir, str) or not rel_dir:
+            return ["Baseline manifest is missing 'baselineDir'."]
+        baseline_dir = manifest_path.parent.parent / rel_dir
+
+    if not baseline_dir.is_dir():
+        return [f"Baseline directory not found: {baseline_dir}"]
+
+    actual_names = {p.name for p in baseline_dir.iterdir() if p.is_file()}
+    expected_names = set(expected_files.keys())
+
+    missing = sorted(expected_names - actual_names)
+    unexpected = sorted(actual_names - expected_names)
+    for name in missing:
+        errors.append(f"Missing baseline file: {name}")
+    for name in unexpected:
+        errors.append(f"Unexpected baseline file: {name}")
+
+    for name, expected_hash in sorted(expected_files.items()):
+        file_path = baseline_dir / name
+        if not file_path.is_file():
+            continue
+        actual_hash = compute_file_sha256(file_path)
+        if actual_hash != str(expected_hash).lower():
+            errors.append(
+                f"SHA-256 mismatch for baseline file '{name}': expected {expected_hash}, got {actual_hash}"
+            )
+
+    return errors
+
+
+def resolve_lesson_path(rel_path: str, lesson_dir: Path) -> Tuple[Optional[Path], Optional[str]]:
+    """Resolve a lesson-relative path and ensure it stays within lesson_dir."""
+    lesson_root = lesson_dir.resolve()
+    raw_path = Path(rel_path)
+    if raw_path.is_absolute() or bool(raw_path.anchor):
+        return (
+            None,
+            f"Path '{rel_path}' must be relative to the lesson directory ('{lesson_root}').",
+        )
+    resolved = (lesson_root / raw_path).resolve()
+    try:
+        resolved.relative_to(lesson_root)
+    except ValueError:
+        return (
+            None,
+            f"Path '{rel_path}' resolves outside the lesson directory ('{resolved}' is not within '{lesson_root}').",
+        )
+    return resolved, None
 
 
 def compute_frame_schedule(duration: float, fps: int) -> Dict[str, Any]:
@@ -259,8 +344,34 @@ def validate_timeline(config: Dict[str, Any], report: ValidationReport) -> None:
                     path=f"{base_path}.camera.keyframes[{k_idx}]",
                 )
 
-        # Validate animation cues relative to scene duration
+        # Validate component ID uniqueness within this scene
+        component_ids = set()
+        for c_idx, comp in enumerate(scene.get("components", [])):
+            cid = comp.get("id")
+            if cid in component_ids:
+                report.add(
+                    "error",
+                    "DUPLICATE_COMPONENT_ID",
+                    f"Duplicate component id '{cid}' in scene '{sid}'. Component identifiers must be unique within each scene.",
+                    path=f"{base_path}.components[{c_idx}].id",
+                    recommendation=f"Rename component '{cid}' at '{base_path}.components[{c_idx}].id' to a unique id within scene '{sid}'.",
+                    details={"scene_id": sid, "component_id": cid},
+                )
+            elif cid is not None:
+                component_ids.add(cid)
+
+        # Validate animation targets and cues relative to scene duration
         for a_idx, anim in enumerate(scene.get("animations", [])):
+            target = anim.get("target")
+            if target not in component_ids:
+                report.add(
+                    "error",
+                    "UNKNOWN_ANIMATION_TARGET",
+                    f"Animation target '{target}' in scene '{sid}' does not reference any component id in that scene.",
+                    path=f"{base_path}.animations[{a_idx}].target",
+                    recommendation=f"Add a component with id '{target}' to '{base_path}.components' or update '{base_path}.animations[{a_idx}].target'.",
+                    details={"scene_id": sid, "target": target},
+                )
             a_at = float(anim.get("at", 0))
             a_dur = float(anim.get("duration", 0))
             if a_at > duration + 1e-6:
@@ -351,7 +462,17 @@ def _check_file_exists(
     label: str,
     severity: str = "error",
 ) -> Optional[Path]:
-    resolved = (lesson_dir / rel_path).resolve()
+    resolved, traversal_error = resolve_lesson_path(rel_path, lesson_dir)
+    if resolved is None:
+        report.add(
+            "error",
+            "PATH_TRAVERSAL",
+            f"Invalid {label}: {traversal_error}",
+            path=json_path,
+            recommendation=f"Use a relative path within the lesson directory for '{json_path}'.",
+            details={"path": rel_path},
+        )
+        return None
     if not resolved.is_file():
         report.add(
             severity,
@@ -539,8 +660,8 @@ def validate_narration(
         duration_source = "none"
 
         if clip_file:
-            resolved = (lesson_dir / clip_file).resolve()
-            if resolved.is_file() and resolved.stat().st_size > 0:
+            resolved, _ = resolve_lesson_path(clip_file, lesson_dir)
+            if resolved is not None and resolved.is_file() and resolved.stat().st_size > 0:
                 actual_duration = probe_audio_duration(resolved)
                 duration_source = "audio_file"
                 if actual_duration is None:
@@ -823,8 +944,8 @@ def validate_subtitles(
     if not sub_file:
         return  # already reported by validate_assets
 
-    resolved = (lesson_dir / sub_file).resolve()
-    if not resolved.is_file() or resolved.stat().st_size == 0:
+    resolved, _ = resolve_lesson_path(sub_file, lesson_dir)
+    if resolved is None or not resolved.is_file() or resolved.stat().st_size == 0:
         return  # already reported by validate_assets
 
     content = resolved.read_text(encoding="utf-8")

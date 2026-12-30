@@ -45,6 +45,9 @@ Every scene has an explicit `start` (seconds) and `duration` (seconds). Storytel
 
 The validator enforces:
 - **Unique scene IDs** (`DUPLICATE_SCENE_ID`).
+- **Unique component IDs per scene** (`DUPLICATE_COMPONENT_ID`). Component IDs may be reused across different scenes, but duplicates within the same scene fail with the offending JSON path.
+- **Valid animation targets** (`UNKNOWN_ANIMATION_TARGET`). Every animation `target` must match a component `id` declared in the same scene.
+- **Path security** (`PATH_TRAVERSAL`). All file references (`sceneEntry`, `assets[].path`, `audio.narration[].file`, `audio.bgm.file`, `audio.sfx[].file`, and `subtitles.file`) must be relative paths resolving inside the lesson directory. Absolute paths, `..` traversal outside the lesson directory, and sibling-prefix escapes are rejected as hard errors.
 - **No overlapping scenes** (`SCENE_OVERLAP`).
 - **Bounds checking** (`SCENE_EXCEEDS_VIDEO_DURATION`, `CAMERA_KEYFRAME_OUT_OF_BOUNDS`, `ANIMATION_OUT_OF_BOUNDS`, `PREVIEW_KEYFRAME_OUT_OF_BOUNDS`).
 - **Gaps** between scenes or trailing time at the end of the video are surfaced as warnings (`SCENE_GAP`, `TIMELINE_LEADING_GAP`, `VIDEO_TRAILING_GAP`).

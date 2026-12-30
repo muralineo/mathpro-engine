@@ -1,0 +1,12 @@
+{
+  "algorithm": "sha256",
+  "baselineDir": "baseline/pythagorean_theorem_3d",
+  "files": {
+    "README.md": "301e8378a81c5e88466669d5b88ce24a79d7bf7ee727800e534057674bf057cf",
+    "index.html": "570a73da9b86fa7116aa80c3cd4565cc0e478574a43782e4fbf770307360c332",
+    "mux_narration.py": "a401c925f2ff7d3d3616af7df0152a0f755a6e6449ddd0377e795c2ed068eedd",
+    "package.json": "d50731075c915e088c0fa4b3d820a29f1f5c2abc211fb86f726abecdc96aa6a8",
+    "render_preview.py": "9ae482f8e4365ec427ee6fbfabbbe0bda9fb49456948cf3bc1553894f26bee62",
+    "render_video.py": "e6a7d69f5646d32969cad90d0dcb4f19879d7d95f82f221b9c408d1ae9d7f7c9"
+  }
+}

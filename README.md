@@ -5,6 +5,7 @@ Reusable educational animation production engine for **Mathpro** (Mathematics, S
 ## Current Implementation Status
 
 - **Stage 1 (Complete):** Project scaffold, untouched Pythagorean Theorem baseline (`baseline/pythagorean_theorem_3d/`), declarative lesson configuration format, JSON Schema (`schemas/lesson.schema.json`), configuration loader, timeline/asset/narration/subtitle validators, CLI validator, documentation, and unit tests.
+- **Stage 1.1 (Complete):** Hardening update adding SHA-256 baseline integrity manifest (`baseline/pythagorean_theorem_3d.sha256.json`), lesson-directory path traversal protection (`PATH_TRAVERSAL`), per-scene component ID uniqueness (`DUPLICATE_COMPONENT_ID`), and animation target validation (`UNKNOWN_ANIMATION_TARGET`).
 - **Stage 2 (Pending):** Core JS Engine, Mathpro theme, and foundational reusable visual components.
 - **Stage 3 (Pending):** Pythagorean Theorem migration & reusable examples.
 - **Stage 4 (Pending):** Hardened rendering, audio mixing, subtitle generation, and FFprobe validation pipeline.

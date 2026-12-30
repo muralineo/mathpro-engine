@@ -168,6 +168,80 @@ class TestAssetsAndNarration(unittest.TestCase):
             self.assertTrue(report_disabled.is_valid)
             self.assertNotIn("UNEXPECTED_SILENCE", {w.code for w in report_disabled.warnings})
 
+    def test_rejects_path_traversal_for_all_lesson_file_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            # Create actual files outside the lesson directory to prove they are rejected and never read
+            (parent / "outside-scene.js").write_text("export function x() {}\n", encoding="utf-8")
+            (parent / "outside-file.txt").write_text("secret", encoding="utf-8")
+            write_wav_segments(parent / "outside.wav", [(2.0, 0.5)])
+            (parent / "outside.srt").write_text("NOT VALID SRT CONTENT\n", encoding="utf-8")
+
+            lesson_dir = parent / "lessons" / "my_lesson"
+            lesson_dir.mkdir(parents=True)
+
+            cfg = minimal_lesson_config()
+            cfg["sceneEntry"] = "../../outside-scene.js"
+            cfg["assets"] = [
+                {"id": "req_asset", "type": "data", "path": "../../outside-file.txt", "required": True},
+                {"id": "opt_asset", "type": "data", "path": "../../outside-file.txt", "required": False},
+            ]
+            cfg["audio"]["narration"] = [
+                {"id": "n1", "sceneId": "s1", "file": "../../outside.wav", "start": 0.5}
+            ]
+            cfg["audio"]["bgm"] = {"file": "../../outside.wav"}
+            cfg["audio"]["sfx"] = [{"id": "sfx1", "file": "../../outside.wav", "start": 1.0}]
+            cfg["subtitles"] = {"mode": "external_srt", "file": "../../outside.srt", "burnIn": False}
+
+            cfg_path = lesson_dir / "lesson.config.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            _, report = load_and_validate_lesson(cfg_path)
+
+            self.assertFalse(report.is_valid)
+            traversal_paths = {i.path for i in report.errors if i.code == "PATH_TRAVERSAL"}
+            expected_paths = {
+                "sceneEntry",
+                "assets[0].path",
+                "assets[1].path",
+                "audio.narration[0].file",
+                "audio.bgm.file",
+                "audio.sfx[0].file",
+                "subtitles.file",
+            }
+            self.assertEqual(traversal_paths, expected_paths)
+            # Confirm no fallback missing/syntax errors leaked from reading outside files
+            codes = {i.code for i in report.errors}
+            self.assertNotIn("INVALID_SUBTITLE_SYNTAX", codes)
+            self.assertNotIn("MISSING_SCENE_ENTRY", codes)
+            self.assertNotIn("MISSING_ASSET", codes)
+            self.assertNotIn("MISSING_AUDIO_ASSET", codes)
+            self.assertNotIn("MISSING_SUBTITLE_FILE", codes)
+
+    def test_rejects_absolute_and_sibling_prefix_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside_file = parent / "outside-file.txt"
+            outside_file.write_text("secret", encoding="utf-8")
+
+            lesson_dir = parent / "lesson1"
+            lesson_dir.mkdir()
+            sibling_dir = parent / "lesson1_evil"
+            sibling_dir.mkdir()
+            (sibling_dir / "secret.js").write_text("export function evil() {}\n", encoding="utf-8")
+
+            cfg = minimal_lesson_config()
+            cfg["sceneEntry"] = "../lesson1_evil/secret.js"
+            cfg["assets"] = [
+                {"id": "abs_asset", "type": "data", "path": str(outside_file.resolve()), "required": True}
+            ]
+            cfg_path = lesson_dir / "lesson.config.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+            _, report = load_and_validate_lesson(cfg_path)
+            self.assertFalse(report.is_valid)
+            traversal_paths = {i.path for i in report.errors if i.code == "PATH_TRAVERSAL"}
+            self.assertEqual(traversal_paths, {"sceneEntry", "assets[0].path"})
+
 
 if __name__ == "__main__":
     unittest.main()

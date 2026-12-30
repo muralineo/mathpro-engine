@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 from pipeline.config_loader import ENGINE_ROOT, load_and_validate_lesson
-from pipeline.validators import compute_frame_schedule, frame_index_to_time
+from pipeline.validators import (
+    compute_frame_schedule,
+    frame_index_to_time,
+    verify_baseline_manifest,
+)
 
 
 PYTHAGOREAN_CONFIG = ENGINE_ROOT / "lessons" / "pythagorean_theorem" / "lesson.config.json"
@@ -18,6 +23,7 @@ PYTHAGOREAN_CONFIG = ENGINE_ROOT / "lessons" / "pythagorean_theorem" / "lesson.c
 class TestConfigAndTimeline(unittest.TestCase):
     def test_baseline_project_preserved_untouched(self) -> None:
         baseline_dir = ENGINE_ROOT / "baseline" / "pythagorean_theorem_3d"
+        manifest_path = ENGINE_ROOT / "baseline" / "pythagorean_theorem_3d.sha256.json"
         expected_files = {
             "README.md",
             "index.html",
@@ -28,6 +34,24 @@ class TestConfigAndTimeline(unittest.TestCase):
         }
         actual_files = {p.name for p in baseline_dir.iterdir() if p.is_file()}
         self.assertEqual(expected_files, actual_files)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(expected_files, set(manifest["files"].keys()))
+        self.assertEqual([], verify_baseline_manifest(manifest_path, baseline_dir))
+
+    def test_baseline_integrity_detects_content_tampering(self) -> None:
+        baseline_dir = ENGINE_ROOT / "baseline" / "pythagorean_theorem_3d"
+        manifest_path = ENGINE_ROOT / "baseline" / "pythagorean_theorem_3d.sha256.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_baseline = Path(tmp) / "pythagorean_theorem_3d"
+            shutil.copytree(baseline_dir, temp_baseline)
+            self.assertEqual([], verify_baseline_manifest(manifest_path, temp_baseline))
+
+            tampered = temp_baseline / "package.json"
+            tampered.write_bytes(tampered.read_bytes() + b" ")
+            errors = verify_baseline_manifest(manifest_path, temp_baseline)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("package.json", errors[0])
+            self.assertIn("SHA-256 mismatch", errors[0])
 
     def test_valid_pythagorean_lesson_loads_successfully(self) -> None:
         config, report = load_and_validate_lesson(PYTHAGOREAN_CONFIG)
@@ -116,6 +140,55 @@ class TestConfigAndTimeline(unittest.TestCase):
             self.assertTrue(report.is_valid, f"Unexpected errors: {report.errors}")
             warning_codes = {i.code for i in report.warnings}
             self.assertIn("SCENE_GAP", warning_codes)
+
+    def test_detects_duplicate_component_ids_within_scene_only(self) -> None:
+        base = json.loads(PYTHAGOREAN_CONFIG.read_text(encoding="utf-8"))
+
+        # Duplicate within the same scene -> error with exact JSON path
+        dup_same = copy.deepcopy(base)
+        dup_same["scenes"][0]["components"].insert(
+            1, {"id": dup_same["scenes"][0]["components"][0]["id"], "type": "custom"}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._write_temp_config(Path(tmp), dup_same)
+            _, report = load_and_validate_lesson(cfg_path)
+            self.assertFalse(report.is_valid)
+            dup_errors = [i for i in report.errors if i.code == "DUPLICATE_COMPONENT_ID"]
+            self.assertEqual(len(dup_errors), 1)
+            self.assertEqual(dup_errors[0].path, "scenes[0].components[1].id")
+
+        # Same component ID reused across different scenes -> valid
+        dup_other = copy.deepcopy(base)
+        shared_id = dup_other["scenes"][0]["components"][0]["id"]
+        dup_other["scenes"][1]["components"].append({"id": shared_id, "type": "custom"})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._write_temp_config(Path(tmp), dup_other)
+            _, report = load_and_validate_lesson(cfg_path)
+            self.assertTrue(report.is_valid, f"Unexpected errors: {report.errors}")
+            self.assertNotIn("DUPLICATE_COMPONENT_ID", {i.code for i in report.errors})
+
+    def test_detects_unknown_animation_targets(self) -> None:
+        base = json.loads(PYTHAGOREAN_CONFIG.read_text(encoding="utf-8"))
+        mutated = copy.deepcopy(base)
+        mutated["scenes"][0]["animations"].insert(
+            0, {"target": "nonexistent-comp", "type": "fade_in", "at": 0.5, "duration": 1.0}
+        )
+        # Reference a component ID that only exists in scene 0 from scene 1
+        scene0_only_id = mutated["scenes"][0]["components"][0]["id"]
+        mutated["scenes"][1]["animations"].insert(
+            0, {"target": scene0_only_id, "type": "fade_in", "at": 0.5, "duration": 1.0}
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._write_temp_config(Path(tmp), mutated)
+            _, report = load_and_validate_lesson(cfg_path)
+            self.assertFalse(report.is_valid)
+            target_errors = [i for i in report.errors if i.code == "UNKNOWN_ANIMATION_TARGET"]
+            self.assertEqual(len(target_errors), 2)
+            self.assertEqual(
+                {e.path for e in target_errors},
+                {"scenes[0].animations[0].target", "scenes[1].animations[0].target"},
+            )
 
 
 if __name__ == "__main__":
