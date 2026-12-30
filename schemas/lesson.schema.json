@@ -229,18 +229,46 @@
           }
         },
         "bgm": {
-          "type": ["object", "null"],
-          "additionalProperties": false,
-          "required": ["file"],
-          "properties": {
-            "file": { "type": "string", "minLength": 1 },
-            "start": { "type": "number", "minimum": 0, "default": 0 },
-            "volumeDb": { "type": "number", "default": -20 },
-            "duckingDb": { "type": "number", "default": -8 },
-            "fadeIn": { "type": "number", "minimum": 0, "default": 1.0 },
-            "fadeOut": { "type": "number", "minimum": 0, "default": 2.0 },
-            "loop": { "type": "boolean", "default": true }
-          }
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "file": { "type": "string", "minLength": 1 },
+                "start": { "type": "number", "minimum": 0, "default": 0 },
+                "end": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+                "volume": { "type": "number", "minimum": 0, "maximum": 1 },
+                "volumeDb": { "type": "number", "maximum": 0, "default": -20 },
+                "duckingDb": { "type": "number", "default": -8 },
+                "fadeIn": { "type": "number", "minimum": 0, "default": 0 },
+                "fadeOut": { "type": "number", "minimum": 0, "default": 0 },
+                "loop": { "type": "boolean", "default": true }
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "file": { "type": "string", "minLength": 1 },
+                  "start": { "type": "number", "minimum": 0, "default": 0 },
+                  "end": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+                  "volume": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "volumeDb": { "type": "number", "maximum": 0, "default": -20 },
+                  "duckingDb": { "type": "number", "default": -8 },
+                  "fadeIn": { "type": "number", "minimum": 0, "default": 0 },
+                  "fadeOut": { "type": "number", "minimum": 0, "default": 0 },
+                  "loop": { "type": "boolean", "default": true }
+                }
+              }
+            }
+          ]
         },
         "sfx": {
           "type": "array",
@@ -250,9 +278,14 @@
             "required": ["id", "file", "start"],
             "properties": {
               "id": { "type": "string", "minLength": 1 },
+              "sceneId": { "type": "string", "minLength": 1 },
               "file": { "type": "string", "minLength": 1 },
               "start": { "type": "number", "minimum": 0 },
-              "volumeDb": { "type": "number", "default": -6 }
+              "end": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "volume": { "type": "number", "minimum": 0, "maximum": 1 },
+              "volumeDb": { "type": "number", "maximum": 0, "default": -6 },
+              "fadeIn": { "type": "number", "minimum": 0, "default": 0 },
+              "fadeOut": { "type": "number", "minimum": 0, "default": 0 }
             }
           }
         },

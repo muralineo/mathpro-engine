@@ -563,7 +563,7 @@ def validate_assets(
             )
 
     bgm = audio.get("bgm")
-    if bgm and bgm.get("file"):
+    if isinstance(bgm, dict) and bgm.get("file"):
         _check_file_exists(
             bgm["file"],
             lesson_dir,
@@ -572,6 +572,17 @@ def validate_assets(
             "audio.bgm.file",
             "background music file",
         )
+    elif isinstance(bgm, list):
+        for bgm_idx, bgm_item in enumerate(bgm):
+            if isinstance(bgm_item, dict) and bgm_item.get("file"):
+                _check_file_exists(
+                    bgm_item["file"],
+                    lesson_dir,
+                    report,
+                    "MISSING_AUDIO_ASSET",
+                    f"audio.bgm[{bgm_idx}].file",
+                    f"background music track '{bgm_item.get('id', bgm_idx)}'",
+                )
 
     for sfx_idx, sfx in enumerate(audio.get("sfx", [])):
         _check_file_exists(
