@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mathpro Animation Engine V1 — Stage 2 Demo</title>
+  <link rel="stylesheet" href="../engine/styles/mathpro-theme.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "gsap": "/node_modules/gsap/index.js"
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02060f;
+      color: #f8fafc;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    .demo-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    .demo-viewport-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #02060f;
+      padding: 12px 16px 8px;
+    }
+
+    #engine-container {
+      width: 100%;
+      height: 100%;
+      max-width: 1920px;
+      aspect-ratio: 16 / 9;
+      max-height: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .demo-controls {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+      padding: 10px 18px;
+      background: rgba(7, 14, 29, 0.96);
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .demo-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.9);
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .demo-btn:hover {
+      border-color: #38bdf8;
+      background: rgba(29, 78, 216, 0.35);
+    }
+
+    .demo-btn.is-primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+
+    .demo-btn.is-primary:hover {
+      background: #0369a1;
+    }
+
+    .demo-scrubber-group {
+      flex: 1 1 280px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 240px;
+    }
+
+    #scrubber {
+      flex: 1;
+      accent-color: #38bdf8;
+      cursor: pointer;
+      height: 6px;
+    }
+
+    .demo-readout {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      min-width: 145px;
+      text-align: right;
+    }
+
+    .demo-select {
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .demo-scene-jumps {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .demo-status {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-left: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-shell">
+    <div class="demo-viewport-wrap">
+      <div id="engine-container"></div>
+    </div>
+    <div class="demo-controls" role="region" aria-label="Playback controls">
+      <button id="btn-play" class="demo-btn is-primary" type="button">Play</button>
+      <button id="btn-pause" class="demo-btn" type="button">Pause</button>
+      <button id="btn-restart" class="demo-btn" type="button">Restart</button>
+
+      <div class="demo-scrubber-group">
+        <input id="scrubber" type="range" min="0" max="24" step="0.033333" value="0" aria-label="Timeline scrubber" />
+        <span id="time-readout" class="demo-readout">0.00s / 24.00s • F0</span>
+      </div>
+
+      <div class="demo-scene-jumps" aria-label="Scene jump buttons">
+        <button class="demo-btn" data-jump="3.5" type="button">Scene 1</button>
+        <button class="demo-btn" data-jump="11.5" type="button">Scene 2</button>
+        <button class="demo-btn" data-jump="20.5" type="button">Scene 3</button>
+      </div>
+
+      <select id="theme-select" class="demo-select" aria-label="Theme selector">
+        <option value="mathpro-default">Mathpro Dark</option>
+        <option value="pythagorean-classic">Pythagorean Classic</option>
+        <option value="mathpro-light">Mathpro Light</option>
+      </select>
+
+      <span id="scene-status" class="demo-status">Loading…</span>
+    </div>
+  </div>
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>

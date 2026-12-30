@@ -1,0 +1,396 @@
+{
+  "schemaVersion": "1.0",
+  "id": "engine-stage2-demo",
+  "title": "Mathpro Engine V1 — Stage 2 Showcase",
+  "description": "Standalone generic demonstration of the core JS engine, Mathpro theme system, all 10 foundational visual components, GSAP timelines, camera blending, and deterministic seeking.",
+  "subject": "general",
+  "sceneEntry": null,
+  "theme": {
+    "preset": "mathpro-default"
+  },
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 24.0
+  },
+  "assets": [],
+  "scenes": [
+    {
+      "id": "scene1_primitives",
+      "title": "3D Geometry & Spatial Primitives",
+      "role": "introduction",
+      "start": 0.0,
+      "duration": 8.0,
+      "camera": {
+        "mode": "perspective",
+        "position": [0.0, 5.8, 12.6],
+        "target": [0.0, 0.9, 0.0],
+        "fov": 38,
+        "orthoBlend": 0.0,
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 4.0,
+            "ease": "power2.inOut",
+            "position": [4.2, 4.9, 10.6],
+            "target": [0.0, 1.0, 0.0],
+            "fov": 36
+          },
+          {
+            "at": 4.0,
+            "duration": 4.0,
+            "ease": "sine.inOut",
+            "position": [-2.8, 5.6, 11.4],
+            "target": [0.0, 1.0, 0.0],
+            "fov": 36
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "floor-s1",
+          "type": "object_3d",
+          "props": { "primitive": "floor", "size": 70, "yOffset": -0.02 }
+        },
+        {
+          "id": "grid-s1",
+          "type": "object_3d",
+          "props": { "primitive": "radial_shader_grid", "size": 56, "initialRevealProgress": 0, "initialOpacity": 0 }
+        },
+        {
+          "id": "title-s1",
+          "type": "animated_title",
+          "props": {
+            "eyebrow": "Mathpro Animation Engine V1",
+            "title": "STAGE 2 ENGINE SHOWCASE",
+            "subtitle": "Modular Three.js + GSAP Core & Reusable Visual Components",
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "chip-s1",
+          "type": "progress_indicator",
+          "props": { "variant": "chip", "label": "SCENE 1 • 3D PRIMITIVES" }
+        },
+        {
+          "id": "steps-s1",
+          "type": "progress_indicator",
+          "props": { "variant": "steps", "totalSteps": 3, "label": "Showcase" }
+        },
+        {
+          "id": "bar-s1",
+          "type": "progress_indicator",
+          "props": { "variant": "bar" }
+        },
+        {
+          "id": "prism-hero",
+          "type": "geometric_shape",
+          "props": {
+            "shape": "prism",
+            "vertices": [[-1.1, -0.75], [1.1, -0.75], [0.0, 1.05]],
+            "depth": 0.9,
+            "color": "blue",
+            "position": [-2.9, 1.15, 0.0],
+            "initialDrawProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "sphere-hero",
+          "type": "geometric_shape",
+          "props": {
+            "shape": "sphere",
+            "radius": 0.95,
+            "color": "green",
+            "position": [0.0, 1.05, 0.0],
+            "initialScale": 0.001,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "torus-hero",
+          "type": "geometric_shape",
+          "props": {
+            "shape": "torus",
+            "radius": 0.85,
+            "tube": 0.24,
+            "color": "orange",
+            "position": [2.9, 1.2, 0.0],
+            "initialScale": 0.001,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "vec-arrow",
+          "type": "arrow_annotation",
+          "props": {
+            "from": [-2.0, 2.25, 0.0],
+            "to": [2.0, 2.25, 0.0],
+            "arcHeight": 1.15,
+            "color": "gold",
+            "initialDrawProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "lbl-prism",
+          "type": "label_3d",
+          "props": { "text": "Extruded Prism", "variant": "pill", "color": "blue", "anchor": [-2.9, 2.45, 0.0], "initialOpacity": 0 }
+        },
+        {
+          "id": "lbl-sphere",
+          "type": "label_3d",
+          "props": { "title": "Sphere", "math": "r = 0.95", "variant": "card", "color": "green", "anchor": [0.0, 2.35, 0.0], "initialOpacity": 0 }
+        },
+        {
+          "id": "lbl-torus",
+          "type": "label_3d",
+          "props": { "text": "Torus", "variant": "angle-badge", "color": "orange", "anchor": [2.9, 2.5, 0.0], "initialOpacity": 0 }
+        }
+      ],
+      "animations": [
+        { "target": "grid-s1", "type": "radial_reveal", "at": 0.0, "duration": 2.2, "ease": "power2.out" },
+        { "target": "title-s1", "type": "fade_up_in", "at": 0.25, "duration": 0.85, "ease": "power3.out" },
+        { "target": "prism-hero", "type": "draw_edges", "at": 0.7, "duration": 1.8, "ease": "power2.inOut" },
+        { "target": "sphere-hero", "type": "scale_in", "at": 1.1, "duration": 0.85, "ease": "back.out(1.4)" },
+        { "target": "torus-hero", "type": "scale_in", "at": 1.5, "duration": 0.85, "ease": "back.out(1.4)" },
+        { "target": "torus-hero", "type": "rotate", "at": 1.6, "duration": 5.8, "ease": "none", "params": { "delta": [0.6, 2.8, 0.0] } },
+        { "target": "prism-hero", "type": "rotate", "at": 2.2, "duration": 5.0, "ease": "sine.inOut", "params": { "delta": [0.0, 1.4, 0.0] } },
+        { "target": "vec-arrow", "type": "draw_edges", "at": 2.0, "duration": 1.5, "ease": "power2.out" },
+        { "target": "lbl-prism", "type": "fade_in", "at": 2.2, "duration": 0.6 },
+        { "target": "lbl-sphere", "type": "fade_in", "at": 2.5, "duration": 0.6 },
+        { "target": "lbl-torus", "type": "fade_in", "at": 2.8, "duration": 0.6 },
+        { "target": "sphere-hero", "type": "pulse", "at": 4.2, "duration": 1.4, "params": { "intensity": 0.9 } },
+        { "target": "title-s1", "type": "fade_up_out", "at": 6.8, "duration": 0.8 }
+      ],
+      "transition": { "type": "none", "duration": 0.0 }
+    },
+    {
+      "id": "scene2_graphs_equations",
+      "title": "Graphs, Equations & Orthographic Blend",
+      "role": "concept_explanation",
+      "start": 8.0,
+      "duration": 8.0,
+      "camera": {
+        "mode": "blend",
+        "position": [0.0, 0.8, 12.2],
+        "target": [0.0, 0.3, 0.0],
+        "fov": 36,
+        "orthoBlend": 0.85,
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 2.0,
+            "ease": "power2.inOut",
+            "position": [0.4, 0.5, 13.0],
+            "target": [0.4, 0.3, 0.0],
+            "orthoBlend": 0.95
+          },
+          {
+            "at": 2.5,
+            "duration": 5.2,
+            "ease": "sine.inOut",
+            "position": [0.6, 0.6, 13.0],
+            "target": [0.5, 0.3, 0.0],
+            "orthoBlend": 0.85
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "floor-s2",
+          "type": "object_3d",
+          "props": { "primitive": "coordinate_grid", "size": 24, "divisions": 24, "position": [0, -2.5, 0] }
+        },
+        {
+          "id": "chart-s2",
+          "type": "graph_chart",
+          "props": {
+            "chartType": "function",
+            "width": 7.0,
+            "height": 4.2,
+            "xRange": [-4.5, 4.5],
+            "yScale": 1.1,
+            "position": [-2.8, 0.55, 0.0],
+            "series": [
+              { "fn": "sin", "color": "cyan", "params": { "amplitude": 1.4, "frequency": 1.1 } },
+              { "fn": "quadratic", "color": "orange", "params": { "a": 0.14, "b": 0, "c": -1.1 } }
+            ],
+            "initialDrawProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "eq-s2",
+          "type": "equation_renderer",
+          "props": {
+            "layout": "top-right",
+            "eyebrow": "Harmonic & Quadratic Curves",
+            "formula": "f(x) = A sin(ωx) + \\frac{1}{2}ax^2",
+            "steps": [
+              "y_1 = 1.4 sin(1.1x)",
+              "y_2 = 0.14x^2 - 1.1",
+              "Ortho Blend: 95% Parallel"
+            ],
+            "initialOpacity": 0,
+            "initialStepProgress": 0
+          }
+        },
+        {
+          "id": "caption-s2",
+          "type": "typography_overlay",
+          "props": {
+            "variant": "caption-bar",
+            "text": "Smooth dual-camera blending transitions seamlessly from perspective depth to orthographic clarity.",
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "chip-s2",
+          "type": "progress_indicator",
+          "props": { "variant": "chip", "label": "SCENE 2 • GRAPHS & EQUATIONS" }
+        },
+        {
+          "id": "steps-s2",
+          "type": "progress_indicator",
+          "props": { "variant": "steps", "totalSteps": 3, "label": "Showcase" }
+        },
+        {
+          "id": "bar-s2",
+          "type": "progress_indicator",
+          "props": { "variant": "bar" }
+        }
+      ],
+      "animations": [
+        { "target": "chart-s2", "type": "draw_edges", "at": 0.3, "duration": 2.6, "ease": "power2.inOut" },
+        { "target": "eq-s2", "type": "fade_down_in", "at": 0.7, "duration": 0.8 },
+        { "target": "eq-s2", "type": "reveal_steps", "at": 1.3, "duration": 3.4 },
+        { "target": "caption-s2", "type": "fade_up_in", "at": 1.8, "duration": 0.8 },
+        { "target": "caption-s2", "type": "fade_down_out", "at": 6.8, "duration": 0.8 },
+        { "target": "eq-s2", "type": "fade_out", "at": 7.0, "duration": 0.7 }
+      ],
+      "transition": { "type": "fade", "duration": 0.65 }
+    },
+    {
+      "id": "scene3_diagram_architecture",
+      "title": "Architecture Diagram & Point Cloud",
+      "role": "recap",
+      "start": 16.0,
+      "duration": 8.0,
+      "camera": {
+        "mode": "perspective",
+        "position": [0.0, 3.8, 11.2],
+        "target": [0.0, 0.8, 0.0],
+        "fov": 40,
+        "orthoBlend": 0.0,
+        "keyframes": [
+          {
+            "at": 0.0,
+            "duration": 7.6,
+            "ease": "sine.inOut",
+            "position": [3.2, 4.4, 10.2],
+            "target": [0.0, 0.8, 0.0],
+            "fov": 38
+          }
+        ]
+      },
+      "components": [
+        {
+          "id": "axes-s3",
+          "type": "object_3d",
+          "props": { "primitive": "axes", "length": 3.5, "position": [0, 0.02, 0] }
+        },
+        {
+          "id": "cloud-s3",
+          "type": "object_3d",
+          "props": {
+            "primitive": "point_cloud",
+            "count": 180,
+            "spread": 9.5,
+            "pointSize": 0.14,
+            "color": "cyan",
+            "initialRevealProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "arrow-s3",
+          "type": "arrow_annotation",
+          "props": {
+            "from": [-3.0, 0.4, 0.0],
+            "to": [3.0, 0.4, 0.0],
+            "arcHeight": 0.9,
+            "color": "green",
+            "initialDrawProgress": 0,
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "diagram-s3",
+          "type": "diagram",
+          "props": {
+            "mode": "2d",
+            "viewBoxWidth": 1000,
+            "viewBoxHeight": 320,
+            "nodeWidth": 230,
+            "nodeHeight": 92,
+            "nodes": [
+              { "id": "cfg", "label": "Config JSON", "subtitle": "Declarative Schema 1.0", "x": 165, "y": 150, "color": "blue" },
+              { "id": "tl", "label": "GSAP Timeline", "subtitle": "Deterministic Seek", "x": 500, "y": 150, "color": "green" },
+              { "id": "rnd", "label": "Three.js + DOM", "subtitle": "3D & 2D Layers", "x": 835, "y": 150, "color": "orange" }
+            ],
+            "edges": [
+              { "from": "cfg", "to": "tl", "label": "Validates", "color": "blue" },
+              { "from": "tl", "to": "rnd", "label": "Drives State", "color": "green" }
+            ],
+            "initialOpacity": 0,
+            "initialStepProgress": 0
+          }
+        },
+        {
+          "id": "banner-s3",
+          "type": "typography_overlay",
+          "props": {
+            "variant": "bottom-banner",
+            "text": "DETERMINISTIC SEEKING • MODULAR COMPONENTS • CONFIGURABLE DARK & LIGHT THEMES",
+            "initialOpacity": 0
+          }
+        },
+        {
+          "id": "chip-s3",
+          "type": "progress_indicator",
+          "props": { "variant": "chip", "label": "SCENE 3 • ENGINE PIPELINE" }
+        },
+        {
+          "id": "steps-s3",
+          "type": "progress_indicator",
+          "props": { "variant": "steps", "totalSteps": 3, "label": "Showcase" }
+        },
+        {
+          "id": "bar-s3",
+          "type": "progress_indicator",
+          "props": { "variant": "bar" }
+        }
+      ],
+      "animations": [
+        { "target": "cloud-s3", "type": "reveal", "at": 0.0, "duration": 2.0 },
+        { "target": "cloud-s3", "type": "rotate", "at": 0.0, "duration": 7.6, "ease": "none", "params": { "delta": [0, 1.2, 0] } },
+        { "target": "arrow-s3", "type": "draw_edges", "at": 0.5, "duration": 1.6 },
+        { "target": "diagram-s3", "type": "fade_in", "at": 0.6, "duration": 0.5 },
+        { "target": "diagram-s3", "type": "reveal_steps", "at": 0.8, "duration": 3.0 },
+        { "target": "banner-s3", "type": "fade_up_in", "at": 3.2, "duration": 0.9 }
+      ],
+      "transition": { "type": "wipe", "duration": 0.65 }
+    }
+  ],
+  "audio": { "narration": [], "bgm": null, "sfx": [] },
+  "subtitles": { "mode": "none" },
+  "preview": {
+    "keyframes": [
+      { "time": 3.5, "label": "Scene 1: 3D Primitives" },
+      { "time": 11.5, "label": "Scene 2: Graphs & Equations" },
+      { "time": 20.5, "label": "Scene 3: Pipeline Diagram" }
+    ]
+  }
+}
