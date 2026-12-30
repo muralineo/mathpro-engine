@@ -1,0 +1,641 @@
+"""Deterministic FFmpeg MP4 assembly with atomic promotion and FFprobe validation."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from pipeline.config_loader import ENGINE_ROOT
+from pipeline.renderer.frame_renderer import get_git_commit_sha, write_manifest_atomic
+from pipeline.renderer.frame_scheduler import normalize_capture_format
+from pipeline.renderer.frame_validator import validate_rendered_frames
+from pipeline.video.ffprobe import (
+    BinaryNotFoundError,
+    VideoAssemblyError,
+    get_binary_version,
+    probe_video,
+    resolve_binary,
+    validate_video_file,
+)
+from pipeline.video.models import (
+    VideoEncodingSettings,
+    VideoManifest,
+    VideoValidationResult,
+)
+
+SUPPORTED_CODECS = ("libx264", "libx265")
+SUPPORTED_PRESETS = (
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+)
+SUPPORTED_PIXEL_FORMATS = ("yuv420p", "yuv422p", "yuv444p", "yuv420p10le")
+
+DEFAULT_CODEC = "libx264"
+DEFAULT_PIXEL_FORMAT = "yuv420p"
+DEFAULT_CRF = 18
+DEFAULT_PRESET = "medium"
+
+
+class SourceFrameError(VideoAssemblyError):
+    """Raised when the Stage 4.1 frame manifest or rendered frame sequence is invalid."""
+
+
+class VideoConfigError(VideoAssemblyError):
+    """Raised when requested video encoding settings or paths are invalid."""
+
+
+class FFmpegExecutionError(VideoAssemblyError):
+    """Raised when FFmpeg fails during MP4 assembly."""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def resolve_frame_manifest_path(source: str | Path) -> Path:
+    """Resolve a Stage 4.1 render_manifest.json path from a file or lesson output dir."""
+    path = Path(source).resolve()
+    if path.is_dir():
+        candidate = path / "render_manifest.json"
+        if not candidate.is_file():
+            raise SourceFrameError(
+                f"Frame render manifest not found in directory: '{candidate}'."
+            )
+        return candidate
+    if path.is_file():
+        return path
+    raise SourceFrameError(
+        f"Source frame manifest or output directory does not exist: '{path}'."
+    )
+
+
+def _require_pos_int(name: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise SourceFrameError(f"Frame manifest field '{name}' must be a positive integer (got {value!r}).")
+    return value
+
+
+def _require_pos_float(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+        raise SourceFrameError(f"Frame manifest field '{name}' must be a positive number (got {value!r}).")
+    return float(value)
+
+
+def load_and_verify_source_frames(source: str | Path) -> Tuple[Dict[str, Any], Path, Path]:
+    """Load Stage 4.1 render_manifest.json and re-verify rendered frames on disk."""
+    manifest_path = resolve_frame_manifest_path(source)
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SourceFrameError(
+            f"Failed to parse frame render manifest '{manifest_path}': {exc}"
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise SourceFrameError(f"Frame render manifest root must be a JSON object: '{manifest_path}'.")
+
+    if data.get("status") != "succeeded":
+        raise SourceFrameError(
+            f"Source frame render has status '{data.get('status')}' (must be 'succeeded'). "
+            f"Error: {data.get('error') or 'none recorded'}"
+        )
+
+    validation = data.get("validation")
+    if not isinstance(validation, dict) or validation.get("valid") is not True:
+        raise SourceFrameError(
+            f"Source frame manifest '{manifest_path}' does not have validation.valid == true."
+        )
+
+    lesson_id = data.get("lesson_id")
+    if not isinstance(lesson_id, str) or not lesson_id.strip():
+        raise SourceFrameError("Frame render manifest is missing a valid 'lesson_id'.")
+    if "/" in lesson_id or "\\" in lesson_id or ".." in lesson_id:
+        raise SourceFrameError(f"Unsafe 'lesson_id' in frame render manifest: {lesson_id!r}.")
+
+    total_frames = _require_pos_int("total_expected_frames", data.get("total_expected_frames"))
+    rendered_count = _require_pos_int("rendered_frame_count", data.get("rendered_frame_count"))
+    if rendered_count != total_frames:
+        raise SourceFrameError(
+            f"Source frame render is incomplete: {rendered_count}/{total_frames} frames valid."
+        )
+
+    failed_indices = data.get("failed_frame_indices")
+    if failed_indices:
+        raise SourceFrameError(
+            f"Source frame manifest reports failed frame indices: {failed_indices[:20]}."
+        )
+
+    fps = _require_pos_int("fps", data.get("fps"))
+    duration = _require_pos_float("duration", data.get("duration"))
+    res = data.get("resolution")
+    if not isinstance(res, dict):
+        raise SourceFrameError("Frame render manifest is missing 'resolution' object.")
+    width = _require_pos_int("resolution.width", res.get("width"))
+    height = _require_pos_int("resolution.height", res.get("height"))
+
+    try:
+        capture_format = normalize_capture_format(data.get("capture_format", ""))
+    except ValueError as exc:
+        raise SourceFrameError(
+            f"Invalid 'capture_format' in frame render manifest: {exc}"
+        ) from exc
+
+    frames_dir = manifest_path.parent / "frames"
+    frame_check = validate_rendered_frames(
+        frames_dir=frames_dir,
+        total_frames=total_frames,
+        expected_width=width,
+        expected_height=height,
+        capture_format=capture_format,
+    )
+    if not frame_check.valid:
+        preview = "; ".join(frame_check.errors[:10])
+        raise SourceFrameError(
+            f"Source frame sequence on disk failed integrity validation "
+            f"({frame_check.valid_frames}/{total_frames} valid): {preview}"
+        )
+
+    # Return normalized values copy without mutating caller's dict unexpectedly
+    verified = dict(data)
+    verified["fps"] = fps
+    verified["duration"] = duration
+    verified["total_expected_frames"] = total_frames
+    verified["rendered_frame_count"] = rendered_count
+    verified["resolution"] = {"width": width, "height": height}
+    verified["capture_format"] = capture_format
+    return verified, manifest_path, frames_dir
+
+
+def _load_lesson_video_defaults(frame_manifest: Dict[str, Any]) -> Dict[str, Any]:
+    config_path = frame_manifest.get("config_path")
+    if not isinstance(config_path, str) or not config_path.strip():
+        return {}
+    path = Path(config_path)
+    if not path.is_file():
+        return {}
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    video = cfg.get("video") if isinstance(cfg, dict) else None
+    return video if isinstance(video, dict) else {}
+
+
+def resolve_encoding_settings(
+    frame_manifest: Dict[str, Any],
+    *,
+    codec: Optional[str] = None,
+    pixel_format: Optional[str] = None,
+    crf: Optional[int] = None,
+    preset: Optional[str] = None,
+) -> VideoEncodingSettings:
+    """Resolve and strictly validate encoding settings from config defaults and overrides."""
+    defaults = _load_lesson_video_defaults(frame_manifest)
+
+    eff_codec = str(codec if codec is not None else defaults.get("codec", DEFAULT_CODEC)).strip().lower()
+    eff_pix_fmt = str(
+        pixel_format if pixel_format is not None else defaults.get("pixelFormat", DEFAULT_PIXEL_FORMAT)
+    ).strip().lower()
+    eff_crf_raw = crf if crf is not None else defaults.get("crf", DEFAULT_CRF)
+    eff_preset = str(
+        preset if preset is not None else defaults.get("preset", DEFAULT_PRESET)
+    ).strip().lower()
+
+    if eff_codec not in SUPPORTED_CODECS:
+        raise VideoConfigError(
+            f"Unsupported video codec '{eff_codec}'. Supported codecs: {', '.join(SUPPORTED_CODECS)}."
+        )
+    if eff_preset not in SUPPORTED_PRESETS:
+        raise VideoConfigError(
+            f"Unsupported FFmpeg preset '{eff_preset}'. Supported presets: {', '.join(SUPPORTED_PRESETS)}."
+        )
+    if eff_pix_fmt not in SUPPORTED_PIXEL_FORMATS:
+        raise VideoConfigError(
+            f"Unsupported pixel format '{eff_pix_fmt}'. Supported formats: {', '.join(SUPPORTED_PIXEL_FORMATS)}."
+        )
+    if isinstance(eff_crf_raw, bool) or not isinstance(eff_crf_raw, int) or not (0 <= eff_crf_raw <= 51):
+        raise VideoConfigError(f"CRF must be an integer between 0 and 51 (got {eff_crf_raw!r}).")
+
+    res = frame_manifest.get("resolution") or {}
+    width = res.get("width", 0)
+    height = res.get("height", 0)
+    if eff_pix_fmt == "yuv420p" and (width % 2 != 0 or height % 2 != 0):
+        raise VideoConfigError(
+            f"Pixel format 'yuv420p' requires even dimensions (got {width}x{height})."
+        )
+
+    return VideoEncodingSettings(
+        codec=eff_codec,
+        pixel_format=eff_pix_fmt,
+        crf=eff_crf_raw,
+        preset=eff_preset,
+    )
+
+
+def build_ffmpeg_command(
+    *,
+    ffmpeg_binary: str,
+    frames_dir: Path,
+    capture_format: str,
+    fps: int,
+    total_frames: int,
+    settings: VideoEncodingSettings,
+    output_path: Path,
+) -> List[str]:
+    """Construct a safe list-argument FFmpeg command for deterministic CFR MP4 assembly."""
+    pattern = str(Path(frames_dir) / f"frame_%05d.{capture_format}")
+    return [
+        ffmpeg_binary,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-framerate",
+        str(int(fps)),
+        "-start_number",
+        "0",
+        "-i",
+        pattern,
+        "-frames:v",
+        str(int(total_frames)),
+        "-c:v",
+        settings.codec,
+        "-preset",
+        settings.preset,
+        "-crf",
+        str(int(settings.crf)),
+        "-pix_fmt",
+        settings.pixel_format,
+        "-r",
+        str(int(fps)),
+        "-vsync",
+        "cfr",
+        "-an",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
+def _write_video_log(logs_dir: Path, manifest: VideoManifest) -> None:
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs_dir / "video.log"
+    lines = [
+        f"Mathpro Stage 4.2 Video Assembly Summary ({manifest.lesson_id})",
+        f"Attempt:     {manifest.status} (assembly={manifest.assembly_status}, validation={manifest.validation_status}, promoted={manifest.promoted})",
+        f"Current MP4: exists={manifest.current_output.get('exists')} origin={manifest.current_output.get('origin')} "
+        f"verified={manifest.current_output.get('verified')} size={manifest.current_output.get('file_size_bytes', manifest.file_size_bytes)} bytes",
+        f"Preserved:   {manifest.preserved_existing_output}",
+        f"Source:      {manifest.source_frame_manifest}",
+        f"Output:      {manifest.output_path}",
+        f"Expected:    {manifest.expected_frame_count} frames ({manifest.expected_duration:.3f}s @ {manifest.expected_fps} fps, {manifest.resolution['width']}x{manifest.resolution['height']})",
+        f"Codec:       {manifest.codec} (current actual: {manifest.actual_codec or 'n/a'})",
+        f"Pixel fmt:   {manifest.pixel_format} (current actual: {manifest.actual_pixel_format or 'n/a'})",
+        f"CRF/Preset:  {manifest.crf} / {manifest.preset}",
+        f"FFmpeg:      {manifest.ffmpeg_version or 'unavailable'}",
+        f"FFprobe:     {manifest.ffprobe_version or 'unavailable'}",
+        f"Elapsed:     {manifest.elapsed_seconds:.3f}s",
+    ]
+    if manifest.current_output.get("probe_error"):
+        lines.append(f"Current MP4 probe error: {manifest.current_output['probe_error']}")
+    if manifest.error:
+        lines.append(f"Error:       {manifest.error}")
+    if manifest.validation:
+        for warn in manifest.validation.get("warnings", []):
+            lines.append(f"  [WARNING] {warn}")
+        for err in manifest.validation.get("errors", []):
+            lines.append(f"  [ERROR] {err}")
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _default_output_path(lesson_output_dir: Path, lesson_id: str) -> Path:
+    return lesson_output_dir / f"{lesson_id}.mp4"
+
+
+def assemble_video(
+    source: str | Path,
+    *,
+    output_path: Optional[str | Path] = None,
+    codec: Optional[str] = None,
+    pixel_format: Optional[str] = None,
+    crf: Optional[int] = None,
+    preset: Optional[str] = None,
+    ffmpeg_binary: Optional[str] = None,
+    ffprobe_binary: Optional[str] = None,
+) -> VideoManifest:
+    """Assemble a validated Stage 4.1 frame sequence into a verified MP4 atomically."""
+    started_at = _utc_now_iso()
+    start_mono = time.monotonic()
+    commit_sha = get_git_commit_sha(ENGINE_ROOT)
+
+    frame_manifest, manifest_path, frames_dir = load_and_verify_source_frames(source)
+    lesson_id = str(frame_manifest["lesson_id"])
+    lesson_output_dir = manifest_path.parent
+    logs_dir = lesson_output_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    video_manifest_path = lesson_output_dir / "video_manifest.json"
+
+    settings = resolve_encoding_settings(
+        frame_manifest,
+        codec=codec,
+        pixel_format=pixel_format,
+        crf=crf,
+        preset=preset,
+    )
+
+    final_output_path = (
+        Path(output_path).resolve()
+        if output_path is not None
+        else _default_output_path(lesson_output_dir, lesson_id)
+    )
+    final_output_path.parent.mkdir(parents=True, exist_ok=True)
+    had_existing_output = final_output_path.is_file()
+
+    expected_fps = int(frame_manifest["fps"])
+    expected_duration = float(frame_manifest["duration"])
+    expected_frame_count = int(frame_manifest["total_expected_frames"])
+    expected_width = int(frame_manifest["resolution"]["width"])
+    expected_height = int(frame_manifest["resolution"]["height"])
+    capture_format = str(frame_manifest["capture_format"])
+
+    tmp_mp4_path = final_output_path.parent / (
+        f".{final_output_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex}.mp4"
+    )
+
+    ffmpeg_version: Optional[str] = None
+    ffprobe_version: Optional[str] = None
+    resolved_ffprobe_bin: Optional[str] = None
+    ffmpeg_cmd: List[str] = []
+    assembly_status = "skipped"
+    validation_status = "skipped"
+    validation_result: Optional[VideoValidationResult] = None
+    promoted = False
+    error_message: Optional[str] = None
+
+    try:
+        ffmpeg_bin = resolve_binary(
+            "ffmpeg",
+            explicit_path=ffmpeg_binary,
+            env_var="MATHPRO_FFMPEG_BINARY",
+        )
+        ffprobe_bin = resolve_binary(
+            "ffprobe",
+            explicit_path=ffprobe_binary,
+            env_var="MATHPRO_FFPROBE_BINARY",
+        )
+        resolved_ffprobe_bin = ffprobe_bin
+        ffmpeg_version = get_binary_version(ffmpeg_bin)
+        ffprobe_version = get_binary_version(ffprobe_bin)
+
+        ffmpeg_cmd = build_ffmpeg_command(
+            ffmpeg_binary=ffmpeg_bin,
+            frames_dir=frames_dir,
+            capture_format=capture_format,
+            fps=expected_fps,
+            total_frames=expected_frame_count,
+            settings=settings,
+            output_path=tmp_mp4_path,
+        )
+
+        proc = subprocess.run(
+            ffmpeg_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        ffmpeg_log_path = logs_dir / "ffmpeg.log"
+        ffmpeg_log_content = (
+            f"Command: {ffmpeg_cmd}\n"
+            f"Exit code: {proc.returncode}\n"
+            f"--- STDOUT ---\n{proc.stdout or ''}\n"
+            f"--- STDERR ---\n{proc.stderr or ''}\n"
+        )
+        ffmpeg_log_path.write_text(ffmpeg_log_content, encoding="utf-8")
+
+        if proc.returncode != 0:
+            assembly_status = "failed"
+            stderr_tail = (proc.stderr or proc.stdout or "").strip()
+            raise FFmpegExecutionError(
+                f"FFmpeg failed with exit code {proc.returncode}: "
+                f"{stderr_tail or 'no diagnostic output'} (see {ffmpeg_log_path})"
+            )
+
+        assembly_status = "succeeded"
+
+        validation_result = validate_video_file(
+            tmp_mp4_path,
+            expected_width=expected_width,
+            expected_height=expected_height,
+            expected_fps=expected_fps,
+            expected_frame_count=expected_frame_count,
+            expected_duration=expected_duration,
+            expected_codec=settings.codec,
+            expected_pixel_format=settings.pixel_format,
+            ffprobe_binary=ffprobe_bin,
+        )
+        if validation_result.ffprobe_version:
+            ffprobe_version = validation_result.ffprobe_version
+
+        if not validation_result.valid:
+            validation_status = "failed"
+            error_message = (
+                "FFprobe validation failed: " + "; ".join(validation_result.errors)
+            )
+        else:
+            validation_status = "succeeded"
+            os.replace(tmp_mp4_path, final_output_path)
+            promoted = True
+
+    except (BinaryNotFoundError, FFmpegExecutionError, OSError, VideoAssemblyError) as exc:
+        if assembly_status == "skipped":
+            assembly_status = "failed"
+        elif assembly_status == "succeeded" and validation_status == "skipped":
+            validation_status = "failed"
+        error_message = str(exc)
+    finally:
+        if tmp_mp4_path.exists():
+            try:
+                tmp_mp4_path.unlink()
+            except OSError:
+                pass
+
+    finished_at = _utc_now_iso()
+    elapsed_seconds = round(time.monotonic() - start_mono, 4)
+
+    candidate_probe = validation_result.actual if validation_result is not None else None
+    candidate_validation = validation_result.to_dict() if validation_result is not None else None
+    succeeded = promoted and assembly_status == "succeeded" and validation_status == "succeeded"
+    attempt_status = "succeeded" if succeeded else "failed"
+
+    last_attempt: Dict[str, Any] = {
+        "status": attempt_status,
+        "assembly_status": assembly_status,
+        "validation_status": validation_status,
+        "promoted": promoted,
+        "error": error_message,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "elapsed_seconds": elapsed_seconds,
+        "ffmpeg_command": list(ffmpeg_cmd),
+        "candidate_probe": candidate_probe,
+        "candidate_validation": candidate_validation,
+    }
+
+    preserved_existing = not promoted and had_existing_output and final_output_path.is_file()
+    if promoted:
+        current_exists = final_output_path.is_file()
+        current_size = final_output_path.stat().st_size if current_exists else 0
+        current_output: Dict[str, Any] = {
+            "exists": current_exists,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": current_size,
+            "origin": "promoted_by_last_attempt",
+            "promoted_by_last_attempt": True,
+            "preserved_from_previous_attempt": False,
+            "verified": True,
+            "probe": candidate_probe,
+            "probe_error": None,
+        }
+    elif preserved_existing:
+        current_size = final_output_path.stat().st_size
+        preserved_probe: Optional[Dict[str, Any]] = None
+        preserved_verified = False
+        preserved_probe_error: Optional[str] = None
+        try:
+            preserved_meta, probed_version = probe_video(
+                final_output_path,
+                ffprobe_binary=resolved_ffprobe_bin or ffprobe_binary,
+            )
+            preserved_probe = preserved_meta.to_dict()
+            preserved_verified = True
+            if probed_version and not ffprobe_version:
+                ffprobe_version = probed_version
+        except (BinaryNotFoundError, VideoAssemblyError, OSError) as exc:
+            preserved_probe_error = str(exc)
+
+        current_output = {
+            "exists": True,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": current_size,
+            "origin": "preserved_from_previous_attempt",
+            "promoted_by_last_attempt": False,
+            "preserved_from_previous_attempt": True,
+            "verified": preserved_verified,
+            "probe": preserved_probe,
+            "probe_error": preserved_probe_error,
+        }
+    else:
+        current_output = {
+            "exists": False,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": 0,
+            "origin": "none",
+            "promoted_by_last_attempt": False,
+            "preserved_from_previous_attempt": False,
+            "verified": False,
+            "probe": None,
+            "probe_error": None,
+        }
+
+    # Top-level actual_* and probe strictly reflect current_output on disk,
+    # NEVER a rejected temporary candidate.
+    current_probe = current_output["probe"]
+    current_resolution = (
+        {"width": current_probe.get("width"), "height": current_probe.get("height")}
+        if isinstance(current_probe, dict)
+        else None
+    )
+
+    manifest = VideoManifest(
+        lesson_id=lesson_id,
+        source_frame_manifest=str(manifest_path),
+        config_path=frame_manifest.get("config_path"),
+        output_filename=final_output_path.name,
+        output_path=str(final_output_path),
+        file_size_bytes=current_output["file_size_bytes"],
+        expected_fps=expected_fps,
+        actual_fps=current_probe.get("frame_rate") if isinstance(current_probe, dict) else None,
+        resolution={"width": expected_width, "height": expected_height},
+        actual_resolution=current_resolution,
+        expected_frame_count=expected_frame_count,
+        actual_frame_count=current_probe.get("frame_count") if isinstance(current_probe, dict) else None,
+        expected_duration=expected_duration,
+        actual_duration=current_probe.get("duration") if isinstance(current_probe, dict) else None,
+        codec=settings.codec,
+        actual_codec=current_probe.get("codec_name") if isinstance(current_probe, dict) else None,
+        pixel_format=settings.pixel_format,
+        actual_pixel_format=current_probe.get("pixel_format") if isinstance(current_probe, dict) else None,
+        crf=settings.crf,
+        preset=settings.preset,
+        status=attempt_status,
+        assembly_status=assembly_status,
+        validation_status=validation_status,
+        promoted=promoted,
+        preserved_existing_output=preserved_existing,
+        started_at=started_at,
+        finished_at=finished_at,
+        elapsed_seconds=elapsed_seconds,
+        ffmpeg_version=ffmpeg_version,
+        ffprobe_version=ffprobe_version,
+        ffmpeg_command=ffmpeg_cmd,
+        validation=candidate_validation,
+        probe=current_probe,
+        last_attempt=last_attempt,
+        current_output=current_output,
+        git_commit_sha=commit_sha,
+        error=error_message,
+    )
+
+    write_manifest_atomic(video_manifest_path, manifest.to_dict())
+    _write_video_log(logs_dir, manifest)
+    return manifest
+
+
+def validate_existing_video(
+    source: str | Path,
+    *,
+    video_path: Optional[str | Path] = None,
+    codec: Optional[str] = None,
+    pixel_format: Optional[str] = None,
+    ffprobe_binary: Optional[str] = None,
+) -> VideoValidationResult:
+    """Validate an existing MP4 file against a validated Stage 4.1 frame manifest."""
+    frame_manifest, manifest_path, _ = load_and_verify_source_frames(source)
+    lesson_id = str(frame_manifest["lesson_id"])
+    settings = resolve_encoding_settings(
+        frame_manifest,
+        codec=codec,
+        pixel_format=pixel_format,
+    )
+    target_path = (
+        Path(video_path).resolve()
+        if video_path is not None
+        else _default_output_path(manifest_path.parent, lesson_id)
+    )
+    return validate_video_file(
+        target_path,
+        expected_width=int(frame_manifest["resolution"]["width"]),
+        expected_height=int(frame_manifest["resolution"]["height"]),
+        expected_fps=int(frame_manifest["fps"]),
+        expected_frame_count=int(frame_manifest["total_expected_frames"]),
+        expected_duration=float(frame_manifest["duration"]),
+        expected_codec=settings.codec,
+        expected_pixel_format=settings.pixel_format,
+        ffprobe_binary=ffprobe_binary,
+    )
