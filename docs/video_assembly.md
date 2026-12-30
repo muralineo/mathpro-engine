@@ -2,7 +2,7 @@
 
 Stage 4.2 converts validated Stage 4.1 frame sequences (`output/<lesson_id>/frames/`) into final constant-frame-rate MP4 videos using FFmpeg, and verifies every output with FFprobe before promoting it atomically.
 
-> Stage 4.2 covers silent video assembly and FFprobe validation. **Stage 4.3.1 adds narration audio integration and deterministic sample-accurate timing** without altering silent Stage 4.2 mode. BGM, SFX, ducking, and subtitles belong to later Stage 4.3 increments.
+> Stage 4.2 covers silent video assembly and FFprobe validation. Stage 4.3.1 adds narration audio integration and deterministic timing. **Stage 4.3.2 adds optional background music (BGM) and sound effects (SFX)** with deterministic 3-bus mixing. Subtitles, audio ducking, loudness normalization, TTS, and ASR belong to later stages.
 
 ## Prerequisites: FFmpeg and FFprobe
 
@@ -73,6 +73,50 @@ When `audio.narration` contains assigned audio clips (`file` is non-null):
 - **Extended FFprobe validation:** Preserves all 8 Stage 4.2 video checks and adds 5 audio checks: `audio_stream_present`, `audio_codec`, `audio_sample_rate`, `audio_channels`, and `audio_duration`.
 - **CLI flags:** Pass `--silent` to force silent Stage 4.2 assembly/validation, or `--require-narration` to fail if no narration clips are assigned or any clip has `file: null` (mutually exclusive, exit code `2`).
 - **Manifest:** `video_manifest.json` includes a `narration` section (`enabled`, `mode`, `audio_settings`, `clips`, `unassigned_clip_ids`, `overlaps`, `mixing` with `policy`/`input_count`/`max_concurrent_clips`/`amix_compensation_gain`/`effective_per_clip_gain`, and `total_samples`) alongside `last_attempt` and `current_output`.
+
+## Stage 4.3.2 Background Music (BGM) and Sound Effects (SFX)
+
+Optional `audio.bgm` and `audio.sfx` entries are supported in `lesson.config.json` without breaking existing lessons (`bgm: null`, `bgm: { ... }` single object, or `bgm: [ ... ]` array):
+
+```json
+"audio": {
+  "bgm": [
+    {
+      "id": "background-music",
+      "file": "assets/audio/background.mp3",
+      "start": 0,
+      "end": 55,
+      "volume": 0.15,
+      "loop": true,
+      "fadeIn": 2.0,
+      "fadeOut": 3.0
+    }
+  ],
+  "sfx": [
+    {
+      "id": "scene-transition",
+      "sceneId": "scene-2",
+      "file": "assets/audio/transition.wav",
+      "start": 12.0,
+      "volume": 0.5,
+      "fadeIn": 0,
+      "fadeOut": 0.2
+    }
+  ]
+}
+```
+
+- **Volume controls:** Each BGM track or SFX clip accepts either linear `volume` (`0.0..1.0`) or `volumeDb` (`<= 0.0`, default `-20 dB` for BGM and `-6 dB` for SFX), never both.
+- **Timeline, looping & trimming:** `start` must satisfy `0 <= start < video_duration`; optional `end` must satisfy `start < end <= video_duration`. When `loop: true` and the BGM source is shorter than its active window, `-stream_loop -1` loops the track and trims it precisely to `active_samples`. SFX clips are trimmed to their active window (`end` or video end) without looping.
+- **Fades:** `fadeIn` and `fadeOut` are non-negative seconds applied via `afade` (`ss`/`ns` in samples), validated so `fadeIn + fadeOut <= active_duration`.
+- **Path & asset safety:** Reuses `resolve_lesson_path()` (rejecting traversal/absolute paths), enforces unique IDs per bus, probes actual duration via FFprobe, and fails deterministically on missing or corrupt files (never silently omitted).
+- **3-bus hierarchical mixing & clipping mitigation:**
+  - **Narration bus:** Reuses Stage 4.3.1 `concurrency_headroom_scaling` verbatim — no silent attenuation when BGM or SFX are added.
+  - **BGM & SFX buses:** Apply independent volume, fades, trimming, and concurrency-bounded headroom scaling (`volume=K/M`) when multiple tracks/effects overlap on the same bus.
+  - **Master bus:** When a single bus is active (`direct_single_bus`), it routes directly to `[aout]` (narration-only is bit-for-bit identical to Stage 4.3.1). When 2+ buses are active (`unity_bus_sum_with_peak_limiter`), buses sum at unity `1.0x` followed by a transparent lookahead peak limiter (`alimiter=limit=0.95:attack=5:release=50:level=false`) compatible with FFmpeg 4.3+ through FFmpeg 7+.
+  - **Trade-off:** Below `0.95` (`-0.45 dBFS`), all buses remain untouched at their configured gains; only simultaneous multi-bus peaks above `0.95` are smoothly limited to prevent digital clipping.
+- **CLI & manifest:** `--silent` skips narration, BGM, and SFX (true silent Stage 4.2 mode). `video_manifest.json` adds `bgm`, `sfx`, and `audio_mix` sections alongside `narration`, `last_attempt`, and `current_output`.
+- **Known limitations:** Automatic BGM ducking (`duckingDb` is accepted in schema for forward compatibility), loudness normalization (`audio.normalization`), and subtitles are not applied in Stage 4.3.2.
 
 ## CLI Usage
 
