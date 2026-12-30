@@ -10,9 +10,49 @@ const timeReadout = document.getElementById('time-readout');
 const themeSelect = document.getElementById('theme-select');
 const statusEl = document.getElementById('lesson-status');
 
-const engine = new MathproEngine({ container, autoResize: true, theme: 'pythagorean-classic' });
+const isRenderMode = new URLSearchParams(window.location.search).get('render') === '1';
+if (isRenderMode) {
+  document.documentElement.setAttribute('data-render-mode', 'true');
+}
+
+window.__SCENE_ERRORS__ = [];
+window.__SCENE_ERROR__ = null;
+
+function recordSceneError(err) {
+  const message = err?.message || String(err);
+  if (!window.__SCENE_ERROR__) {
+    window.__SCENE_ERROR__ = message;
+  }
+  window.__SCENE_ERRORS__.push(message);
+}
+
+window.addEventListener('error', (event) => {
+  recordSceneError(event?.error || event?.message || 'Unknown window error');
+});
+window.addEventListener('unhandledrejection', (event) => {
+  recordSceneError(event?.reason || 'Unhandled promise rejection');
+});
+
+const engineOptions = {
+  container,
+  autoResize: !isRenderMode,
+  theme: 'pythagorean-classic'
+};
+if (isRenderMode) {
+  engineOptions.pixelRatio = 1;
+  engineOptions.width = window.innerWidth;
+  engineOptions.height = window.innerHeight;
+}
+
+const engine = new MathproEngine(engineOptions);
 window.pythagoreanEngine = engine;
-window.renderAtTime = (t) => engine.seek(t);
+window.renderAtTime = (t) => {
+  engine.seek(t);
+  return {
+    time: engine.timelineManager.currentTime,
+    frame: engine.timelineManager.timeToFrameIndex(engine.timelineManager.currentTime)
+  };
+};
 
 function updateReadout(time, frame) {
   const dur = engine.timelineManager.duration;
@@ -57,11 +97,17 @@ async function bootstrap() {
       );
     });
 
-    // Open at t=4.5s (Scene 1 title + completed 3-4-5 right triangle)
-    engine.seek(4.5);
+    if (isRenderMode) {
+      engine.resize(window.innerWidth, window.innerHeight);
+      engine.seek(0);
+    } else {
+      // Open at t=4.5s (Scene 1 title + completed 3-4-5 right triangle)
+      engine.seek(4.5);
+    }
     btnPause.disabled = true;
     window.__SCENE_READY__ = true;
   } catch (err) {
+    recordSceneError(err);
     console.error('Failed to initialize Pythagorean Theorem lesson:', err);
     statusEl.textContent = `Error: ${err.message}`;
   }

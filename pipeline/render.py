@@ -1,0 +1,246 @@
+"""CLI entry point for Stage 4.1 deterministic frame rendering.
+
+Usage:
+    python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json
+    python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json --fps 24 --width 1280 --height 720 --workers 2
+    python -m pipeline.render demo/demo.config.json --format png --output-dir output
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import List, Optional, Sequence
+
+from pipeline.renderer.frame_renderer import (
+    RenderConfigError,
+    invalidate_stale_manifest_for_config,
+    render_lesson,
+)
+from pipeline.renderer.models import RenderManifest
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected a positive integer, got '{raw}'.") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"Expected a positive integer, got {value}.")
+    return value
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected a positive number, got '{raw}'.") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"Expected a positive number, got {value}.")
+    return value
+
+
+def _quality_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected an integer in 1..100, got '{raw}'.") from exc
+    if not (1 <= value <= 100):
+        raise argparse.ArgumentTypeError(f"Quality must be between 1 and 100, got {value}.")
+    return value
+
+
+def _extract_cli_target(raw_argv: Sequence[str]) -> tuple[Optional[str], Optional[str], str]:
+    """Leniently extract (config_path, output_dir, player_html) from raw CLI args."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("config_path", nargs="?", default=None)
+    probe.add_argument("--output-dir", default=None)
+    probe.add_argument("--fps", default=None)
+    probe.add_argument("--width", default=None)
+    probe.add_argument("--height", default=None)
+    probe.add_argument("--workers", default=None)
+    probe.add_argument("--timeout", default=None)
+    probe.add_argument("--format", dest="capture_format", default=None)
+    probe.add_argument("--quality", default=None)
+    probe.add_argument("--player-html", default="index.html")
+    probe.add_argument("--chrome-binary", default=None)
+    probe.add_argument("--no-sandbox", action="store_true")
+    probe.add_argument("--json", action="store_true")
+    try:
+        ns, _ = probe.parse_known_args(list(raw_argv))
+    except SystemExit:
+        return None, None, "index.html"
+    return ns.config_path, ns.output_dir, ns.player_html or "index.html"
+
+
+class _RenderArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that safely invalidates a matching stale manifest on CLI errors."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._raw_argv: List[str] = []
+
+    def parse_args(self, args=None, namespace=None):  # type: ignore[override]
+        self._raw_argv = list(sys.argv[1:] if args is None else args)
+        return super().parse_args(self._raw_argv, namespace)
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        config_path, output_dir, player_html = _extract_cli_target(self._raw_argv)
+        if config_path:
+            invalidate_stale_manifest_for_config(
+                config_path,
+                output_dir=output_dir,
+                error_message=f"Invalid CLI arguments: {message}",
+                player_html=player_html,
+            )
+        super().error(message)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _RenderArgumentParser(
+        description="Render a Mathpro lesson configuration into a deterministic image sequence."
+    )
+    parser.add_argument(
+        "config_path",
+        help="Path to the lesson.config.json file.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Root output directory (defaults to <repo>/output; frames go to <output-dir>/<lesson_id>/frames).",
+    )
+    parser.add_argument(
+        "--fps",
+        type=_positive_int,
+        default=None,
+        help="Override FPS from lesson config (positive integer).",
+    )
+    parser.add_argument(
+        "--width",
+        type=_positive_int,
+        default=None,
+        help="Override render width in pixels (positive integer).",
+    )
+    parser.add_argument(
+        "--height",
+        type=_positive_int,
+        default=None,
+        help="Override render height in pixels (positive integer).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=2,
+        help="Number of parallel Headless Chrome workers (default: 2).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=30.0,
+        help="Browser scene readiness timeout in seconds (default: 30.0).",
+    )
+    parser.add_argument(
+        "--format",
+        dest="capture_format",
+        choices=("jpg", "jpeg", "png"),
+        default="jpg",
+        help="Frame image capture format (default: jpg).",
+    )
+    parser.add_argument(
+        "--quality",
+        type=_quality_int,
+        default=92,
+        help="JPEG capture quality from 1 to 100 (default: 92; ignored for PNG).",
+    )
+    parser.add_argument(
+        "--player-html",
+        default="index.html",
+        help="Lesson-relative HTML player file (default: index.html).",
+    )
+    parser.add_argument(
+        "--chrome-binary",
+        default=None,
+        help="Optional explicit path to the Chrome/Chromium executable.",
+    )
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Disable Chrome sandbox (explicit opt-in for restricted containers without user namespaces only).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit the final render manifest as JSON to stdout.",
+    )
+    return parser
+
+
+def format_manifest_text(manifest: RenderManifest, manifest_path: Optional[Path] = None) -> str:
+    lines = [
+        f"Mathpro Stage 4.1 Render: {manifest.status.upper()} ({manifest.lesson_id})",
+        f"Config:   {manifest.config_path}",
+        f"Frames:   {manifest.rendered_frame_count}/{manifest.total_expected_frames} valid "
+        f"({manifest.duration:.2f}s @ {manifest.fps} fps)",
+        f"Viewport: {manifest.resolution['width']}x{manifest.resolution['height']} ({manifest.capture_format})",
+        f"Workers:  {manifest.worker_count} (requested {manifest.requested_workers})",
+        f"Elapsed:  {manifest.elapsed_seconds:.2f}s",
+    ]
+    if manifest_path is not None:
+        lines.append(f"Manifest: {manifest_path}")
+    if manifest.error:
+        lines.append(f"Error:    {manifest.error}")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+
+    try:
+        manifest = render_lesson(
+            args.config_path,
+            output_dir=args.output_dir,
+            fps=args.fps,
+            width=args.width,
+            height=args.height,
+            workers=args.workers,
+            timeout_seconds=args.timeout,
+            capture_format=args.capture_format,
+            quality=args.quality,
+            player_html=args.player_html,
+            chrome_binary=args.chrome_binary,
+            no_sandbox=args.no_sandbox,
+        )
+    except RenderConfigError as exc:
+        if args.json:
+            print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+        else:
+            print(f"Render configuration error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        if args.json:
+            print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+        else:
+            print(f"Render failed: {exc}", file=sys.stderr)
+        return 1
+
+    output_root = (
+        Path(args.output_dir).resolve()
+        if args.output_dir is not None
+        else Path(__file__).resolve().parent.parent / "output"
+    )
+    manifest_path = output_root / manifest.lesson_id / "render_manifest.json"
+
+    if args.json:
+        print(json.dumps(manifest.to_dict(), indent=2))
+    else:
+        print(format_manifest_text(manifest, manifest_path))
+
+    return 0 if manifest.status == "succeeded" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

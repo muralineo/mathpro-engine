@@ -137,6 +137,25 @@
       color: #94a3b8;
       margin-left: auto;
     }
+
+    html[data-render-mode="true"] .demo-controls {
+      display: none !important;
+    }
+
+    html[data-render-mode="true"] .demo-viewport-wrap {
+      padding: 0 !important;
+    }
+
+    html[data-render-mode="true"] #engine-container {
+      width: 100vw !important;
+      height: 100vh !important;
+      max-width: none !important;
+      max-height: none !important;
+      aspect-ratio: auto !important;
+      border: none !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
   </style>
 </head>
 <body>

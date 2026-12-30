@@ -8,8 +8,18 @@ Reusable educational animation production engine for **Mathpro** (Mathematics, S
 - **Stage 1.1 (Complete):** Hardening update adding SHA-256 baseline integrity manifest (`baseline/pythagorean_theorem_3d.sha256.json`), lesson-directory path traversal protection (`PATH_TRAVERSAL`), per-scene component ID uniqueness (`DUPLICATE_COMPONENT_ID`), and animation target validation (`UNKNOWN_ANIMATION_TARGET`).
 - **Stage 2 (Complete):** Core JS engine (`engine/core/`), Mathpro dark/light/Pythagorean theme system (`engine/styles/mathpro-theme.css`), 10 foundational reusable visual components (`engine/components/`), standalone interactive browser demo (`demo/`), automated JS unit tests (`tests/js/`), and architecture documentation (`docs/architecture.md`).
 - **Stage 3 (Complete):** Reusable parametric math module (`engine/modules/math/` — `RightTriangle3D`, `GridSquare3D`, `UnitBlockTransfer3D`), minimal generic engine enhancements (`props.persist`/`persistUntil`, custom component lookup, generic `EquationRenderer` color tokens & `animate_counter`), complete 5-scene / 55-second Pythagorean Theorem migration (`lessons/pythagorean_theorem/`), interactive lesson browser player, and lesson regression tests.
-- **Stage 4 (Pending):** Hardened rendering, audio mixing, subtitle generation, and FFprobe validation pipeline.
+- **Stage 4.1 (Complete):** Reusable Python deterministic frame rendering pipeline (`pipeline/render.py`, `pipeline/renderer/`) using Selenium + Headless Chrome, loopback asset server with root containment, parallel non-overlapping workers, Pillow frame validation, atomic `render_manifest.json`, unit tests, and opt-in real-browser integration test.
+- **Stage 4.2–4.4 (Pending):** Audio mixing, subtitle generation, and FFmpeg/FFprobe video encoding & validation.
 - **Stage 5 (Pending):** End-to-end smoke rendering, sample MP4, and final documentation.
+
+## Stage 4.1 Quick Start
+
+Render deterministic frame sequences with Headless Chrome:
+```bash
+python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json --fps 24 --width 1280 --height 720 --workers 2
+```
+
+See [docs/rendering.md](docs/rendering.md) for the Stage 4.1 architecture, CLI options, and `?render=1` player contract.
 
 ## Stage 3 Quick Start
 
