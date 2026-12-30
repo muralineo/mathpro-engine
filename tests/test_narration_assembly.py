@@ -23,10 +23,12 @@ from pipeline.renderer.frame_renderer import write_manifest_atomic
 from pipeline.renderer.frame_scheduler import frame_filename
 from pipeline.video.assembler import assemble_video, validate_existing_video
 from pipeline.video.ffprobe import FFprobeNotFoundError, probe_audio_file, validate_video_file
-from pipeline.video.models import AudioEncodingSettings
+from pipeline.video.models import AudioEncodingSettings, NarrationClipSpec
 from pipeline.video.narration import (
+    MIXING_GAIN_POLICY,
     NarrationError,
     build_narration_filter_complex,
+    compute_max_concurrent_clips,
     load_and_validate_narration,
     resolve_audio_encoding_settings,
 )
@@ -347,6 +349,55 @@ class TestNarrationUnit(unittest.TestCase):
             self.assertEqual(m_ov.status, "succeeded")
             self.assertEqual(len(m_ov.narration["overlaps"]), 1)
             self.assertAlmostEqual(m_ov.narration["overlaps"][0]["overlap_seconds"], 0.6, places=4)
+            self.assertEqual(m_ov.narration["mixing"]["policy"], MIXING_GAIN_POLICY)
+            self.assertEqual(m_ov.narration["mixing"]["max_concurrent_clips"], 2)
+            self.assertEqual(m_ov.narration["mixing"]["amix_compensation_gain"], 1.0)
+            self.assertEqual(m_ov.narration["mixing"]["effective_per_clip_gain"], 0.5)
+
+    def test_concurrency_gain_policy_and_filter_graph(self) -> None:
+        def _clip(cid: str, start: float, end: float) -> NarrationClipSpec:
+            return NarrationClipSpec(
+                id=cid,
+                scene_id="s1",
+                file=f"audio/{cid}.wav",
+                resolved_path=Path(f"audio/{cid}.wav"),
+                start=start,
+                start_samples=int(round(start * 48000)),
+                actual_duration=end - start,
+                end=end,
+                declared_duration=None,
+                max_duration=None,
+                text=None,
+                source_codec="pcm_s16le",
+                source_sample_rate=48000,
+                source_channels=1,
+            )
+
+        self.assertEqual(compute_max_concurrent_clips([]), 0)
+        c1 = _clip("c1", 0.0, 1.0)
+        self.assertEqual(compute_max_concurrent_clips([c1]), 1)
+        fc_one = build_narration_filter_complex([c1], sample_rate=48000, total_samples=144000)
+        self.assertNotIn("amix", fc_one)
+        self.assertNotIn("volume=", fc_one)
+
+        # Touching sequential clips [0, 1] and [1, 2] -> M=1, volume=2
+        c2_touch = _clip("c2", 1.0, 2.0)
+        self.assertEqual(compute_max_concurrent_clips([c1, c2_touch]), 1)
+        fc_seq = build_narration_filter_complex([c1, c2_touch], sample_rate=48000, total_samples=144000)
+        self.assertIn("amix=inputs=2:duration=first:dropout_transition=0,volume=2", fc_seq)
+
+        # 2 overlapping clips -> M=2, G=1.0 (no volume=2 boost!)
+        c2_ov = _clip("c2", 0.5, 1.5)
+        self.assertEqual(compute_max_concurrent_clips([c1, c2_ov]), 2)
+        fc_ov2 = build_narration_filter_complex([c1, c2_ov], sample_rate=48000, total_samples=144000)
+        self.assertIn("amix=inputs=2:duration=first:dropout_transition=0,atrim=", fc_ov2)
+        self.assertNotIn("volume=", fc_ov2)
+
+        # 3 clips where at most 2 overlap -> M=2, G=3/2=1.500000 (effective 0.5 per clip)
+        c3_later = _clip("c3", 2.0, 2.8)
+        self.assertEqual(compute_max_concurrent_clips([c1, c2_ov, c3_later]), 2)
+        fc_ov3 = build_narration_filter_complex([c1, c2_ov, c3_later], sample_rate=48000, total_samples=144000)
+        self.assertIn("amix=inputs=3:duration=first:dropout_transition=0,volume=1.500000,", fc_ov3)
 
     def test_rejects_missing_traversal_corrupt_overflow_and_invalid_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -518,28 +569,30 @@ _HAS_REAL_FFMPEG = (
 )
 
 
-def _decode_rms_windows(mp4_path: Path, windows: List[tuple[float, float]]) -> List[float]:
+def _decode_audio_stats(mp4_path: Path, windows: List[tuple[float, float]]) -> List[Dict[str, float]]:
     ffmpeg_bin = os.environ.get("MATHPRO_FFMPEG_BINARY") or shutil.which("ffmpeg")
     assert ffmpeg_bin is not None
-    rms_values: List[float] = []
+    stats: List[Dict[str, float]] = []
     for start_s, dur_s in windows:
         proc = subprocess.run(
             [
                 ffmpeg_bin, "-v", "error",
                 "-ss", f"{start_s:.3f}", "-t", f"{dur_s:.3f}",
                 "-i", str(mp4_path),
-                "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+                "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "-",
             ],
             capture_output=True,
             check=True,
         )
         samples = struct.unpack(f"<{len(proc.stdout) // 2}h", proc.stdout)
         if not samples:
-            rms_values.append(0.0)
-        else:
-            rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32767.0
-            rms_values.append(rms)
-    return rms_values
+            stats.append({"peak": 0.0, "rms": 0.0, "clipped_samples": 0})
+            continue
+        peak = max(abs(s) for s in samples) / 32767.0
+        rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32767.0
+        clipped = sum(1 for s in samples if abs(s) >= 32767)
+        stats.append({"peak": peak, "rms": rms, "clipped_samples": clipped})
+    return stats
 
 
 @unittest.skipUnless(
@@ -550,19 +603,31 @@ class TestNarrationRealFFmpegIntegration(unittest.TestCase):
     def test_real_ffmpeg_single_sequential_gap_overlap_and_preserve(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # 1. Single clip
+            # 1. Single clip (amp=0.6) preserves unity gain (1.0x) and silence outside window
             s_out, s_cfg = _create_narrated_lesson_fixture(
                 root, lesson_id="real-single",
                 narration_entries=[{"id": "c1", "sceneId": "s1", "file": "audio/c1.wav", "start": 0.5}],
             )
-            _write_wav(s_cfg.parent / "audio" / "c1.wav", 0.7, sample_rate=24000, channels=1, freq_hz=440.0)
+            _write_wav(s_cfg.parent / "audio" / "c1.wav", 0.7, sample_rate=24000, channels=1, freq_hz=440.0, amplitude=0.6)
             m_single = assemble_video(s_out)
             self.assertEqual(m_single.status, "succeeded", msg=m_single.error)
             self.assertEqual(m_single.actual_codec, "h264")
             self.assertEqual(m_single.current_output["probe"]["audio_codec_name"], "aac")
             self.assertEqual(m_single.current_output["probe"]["audio_sample_rate"], 48000)
             self.assertEqual(m_single.current_output["probe"]["audio_channels"], 2)
+            self.assertEqual(m_single.narration["mixing"]["policy"], MIXING_GAIN_POLICY)
+            self.assertEqual(m_single.narration["mixing"]["effective_per_clip_gain"], 1.0)
             self.assertTrue(validate_existing_video(s_out).valid)
+            s_stats = _decode_audio_stats(s_out / "real-single.mp4", [(0.05, 0.3), (0.6, 0.5), (1.4, 1.3)])
+            self.assertLess(s_stats[0]["peak"], 0.01, msg=f"Expected pre-clip silence: {s_stats[0]}")
+            # Mono amp=0.6 upmixed to stereo via FFmpeg equal-power pan law (-3.01 dB, /sqrt(2)):
+            # expected peak ~= 0.6/sqrt(2) = 0.424, expected rms ~= 0.300 (unity clip gain, zero attenuation from amix).
+            self.assertGreaterEqual(s_stats[1]["peak"], 0.38, msg=f"Single clip attenuated unexpectedly: {s_stats[1]}")
+            self.assertLessEqual(s_stats[1]["peak"], 0.47, msg=f"Single clip boosted unexpectedly: {s_stats[1]}")
+            self.assertGreaterEqual(s_stats[1]["rms"], 0.26, msg=f"Unexpected single-clip RMS: {s_stats[1]}")
+            self.assertLessEqual(s_stats[1]["rms"], 0.34, msg=f"Unexpected single-clip RMS: {s_stats[1]}")
+            self.assertEqual(s_stats[1]["clipped_samples"], 0)
+            self.assertLess(s_stats[2]["peak"], 0.01, msg=f"Expected post-clip silence: {s_stats[2]}")
 
             # 2. Sequential clips with intentional silence gap: 0.2..0.8, silence 0.8..2.0, 2.0..2.6
             g_out, g_cfg = _create_narrated_lesson_fixture(
@@ -572,16 +637,24 @@ class TestNarrationRealFFmpegIntegration(unittest.TestCase):
                     {"id": "g2", "sceneId": "s1", "file": "audio/g2.wav", "start": 2.0},
                 ],
             )
-            _write_wav(g_cfg.parent / "audio" / "g1.wav", 0.6, sample_rate=16000, channels=1, freq_hz=440.0)
-            _write_wav(g_cfg.parent / "audio" / "g2.wav", 0.6, sample_rate=16000, channels=1, freq_hz=660.0)
+            _write_wav(g_cfg.parent / "audio" / "g1.wav", 0.6, sample_rate=16000, channels=1, freq_hz=440.0, amplitude=0.6)
+            _write_wav(g_cfg.parent / "audio" / "g2.wav", 0.6, sample_rate=16000, channels=1, freq_hz=660.0, amplitude=0.6)
             m_gap = assemble_video(g_out)
             self.assertEqual(m_gap.status, "succeeded", msg=m_gap.error)
-            rms = _decode_rms_windows(g_out / "real-gap.mp4", [(0.3, 0.3), (1.1, 0.6), (2.1, 0.3)])
-            self.assertGreater(rms[0], 0.1, msg=f"Expected tone during clip 1, got RMS={rms[0]}")
-            self.assertLess(rms[1], 0.01, msg=f"Expected silence during gap, got RMS={rms[1]}")
-            self.assertGreater(rms[2], 0.1, msg=f"Expected tone during clip 2, got RMS={rms[2]}")
+            self.assertEqual(m_gap.narration["mixing"]["max_concurrent_clips"], 1)
+            self.assertEqual(m_gap.narration["mixing"]["effective_per_clip_gain"], 1.0)
+            g_stats = _decode_audio_stats(g_out / "real-gap.mp4", [(0.3, 0.3), (0.95, 0.9), (2.1, 0.3)])
+            # Sequential clips (M=1) preserve exact same level as single-clip mono->stereo (peak ~= 0.424)
+            self.assertGreaterEqual(g_stats[0]["peak"], 0.38, msg=f"Clip 1 level mismatch: {g_stats[0]}")
+            self.assertLessEqual(g_stats[0]["peak"], 0.47, msg=f"Clip 1 level mismatch: {g_stats[0]}")
+            self.assertEqual(g_stats[0]["clipped_samples"], 0)
+            self.assertLess(g_stats[1]["peak"], 0.01, msg=f"Expected silence during gap: {g_stats[1]}")
+            self.assertLess(g_stats[1]["rms"], 0.005, msg=f"Expected silence during gap: {g_stats[1]}")
+            self.assertGreaterEqual(g_stats[2]["peak"], 0.38, msg=f"Clip 2 level mismatch: {g_stats[2]}")
+            self.assertLessEqual(g_stats[2]["peak"], 0.47, msg=f"Clip 2 level mismatch: {g_stats[2]}")
+            self.assertEqual(g_stats[2]["clipped_samples"], 0)
 
-            # 3. Overlapping clips (0.2..1.4 and 0.8..2.0)
+            # 3. Two overlapping high-amplitude clips (amp=0.8 each -> old volume=2 would clip to 1.6!)
             o_out, o_cfg = _create_narrated_lesson_fixture(
                 root, lesson_id="real-overlap",
                 narration_entries=[
@@ -589,12 +662,33 @@ class TestNarrationRealFFmpegIntegration(unittest.TestCase):
                     {"id": "o2", "sceneId": "s1", "file": "audio/o2.wav", "start": 0.8},
                 ],
             )
-            _write_wav(o_cfg.parent / "audio" / "o1.wav", 1.2, sample_rate=48000, channels=2, freq_hz=330.0, amplitude=0.25)
-            _write_wav(o_cfg.parent / "audio" / "o2.wav", 1.2, sample_rate=48000, channels=2, freq_hz=550.0, amplitude=0.25)
+            _write_wav(o_cfg.parent / "audio" / "o1.wav", 1.4, sample_rate=48000, channels=2, freq_hz=330.0, amplitude=0.8)
+            _write_wav(o_cfg.parent / "audio" / "o2.wav", 1.4, sample_rate=48000, channels=2, freq_hz=550.0, amplitude=0.8)
             m_ov = assemble_video(o_out)
             self.assertEqual(m_ov.status, "succeeded", msg=m_ov.error)
             self.assertEqual(len(m_ov.narration["overlaps"]), 1)
+            self.assertEqual(m_ov.narration["mixing"]["max_concurrent_clips"], 2)
+            self.assertEqual(m_ov.narration["mixing"]["amix_compensation_gain"], 1.0)
+            self.assertEqual(m_ov.narration["mixing"]["effective_per_clip_gain"], 0.5)
             self.assertTrue(validate_existing_video(o_out).valid)
+
+            o_stats = _decode_audio_stats(
+                o_out / "real-overlap.mp4",
+                [(0.0, 0.12), (0.3, 0.35), (0.95, 0.5), (2.35, 0.55), (0.0, 3.0)],
+            )
+            # Pre- and post-clip silence
+            self.assertLess(o_stats[0]["peak"], 0.01, msg=f"Expected pre-overlap silence: {o_stats[0]}")
+            self.assertLess(o_stats[3]["peak"], 0.01, msg=f"Expected post-overlap silence: {o_stats[3]}")
+            # Non-overlapping portion of clip 1 scaled by 1/2 (0.8 * 0.5 = 0.4 peak)
+            self.assertGreaterEqual(o_stats[1]["peak"], 0.32, msg=f"Unexpected solo overlap-track peak: {o_stats[1]}")
+            self.assertLessEqual(o_stats[1]["peak"], 0.48, msg=f"Unexpected solo overlap-track peak: {o_stats[1]}")
+            # Overlap window: both tones active, strictly louder RMS than solo, ZERO clipping!
+            self.assertGreater(o_stats[2]["rms"], o_stats[1]["rms"], msg=f"Expected combined energy: {o_stats}")
+            self.assertLess(o_stats[2]["peak"], 0.90, msg=f"Overlap approached clipping: {o_stats[2]}")
+            self.assertEqual(o_stats[2]["clipped_samples"], 0, msg=f"Overlap clipped: {o_stats[2]}")
+            # Full track zero clipping
+            self.assertLess(o_stats[4]["peak"], 0.90, msg=f"Full track peak too high: {o_stats[4]}")
+            self.assertEqual(o_stats[4]["clipped_samples"], 0, msg=f"Full track clipped: {o_stats[4]}")
 
             # 4. Failed re-assembly (forced missing clip) preserves valid narrated MP4 byte-for-byte
             final_mp4 = o_out / "real-overlap.mp4"

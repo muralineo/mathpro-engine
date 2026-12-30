@@ -24,6 +24,8 @@ DEFAULT_AUDIO_SAMPLE_RATE = 48000
 DEFAULT_AUDIO_BITRATE = "192k"
 DEFAULT_AUDIO_CHANNELS = 2
 DEFAULT_AUDIO_CHANNEL_LAYOUT = "stereo"
+MIXING_GAIN_POLICY = "concurrency_headroom_scaling"
+_OVERLAP_EPSILON_SECONDS = 1e-6
 
 _BITRATE_RE = re.compile(r"^(\d+)([kKmM]?)$")
 
@@ -86,6 +88,74 @@ def resolve_audio_encoding_settings(lesson_config: Dict[str, Any]) -> AudioEncod
     )
 
 
+def compute_max_concurrent_clips(clips: Sequence[NarrationClipSpec]) -> int:
+    """Return the maximum number of narration clips simultaneously active on the timeline.
+
+    Uses a deterministic sweep-line where clip-end events at timestamp ``t`` are processed
+    before clip-start events at ``t`` (so touching sequential clips have concurrency 1).
+    Tiny floating-point boundary overlaps <= 1e-6s are treated as non-overlapping.
+    """
+    if not clips:
+        return 0
+    if len(clips) == 1:
+        return 1
+
+    events: List[tuple[float, int]] = []
+    for clip in clips:
+        # Shrink end slightly by epsilon so touching boundaries never spuriously overlap.
+        events.append((float(clip.start), 1))
+        events.append((float(clip.end) - _OVERLAP_EPSILON_SECONDS, -1))
+    # Sort by timestamp; process -1 (end) before +1 (start) at equal timestamps.
+    events.sort(key=lambda item: (item[0], item[1]))
+
+    active = 0
+    max_active = 0
+    for _t, delta in events:
+        active += delta
+        if active > max_active:
+            max_active = active
+    return max(1, max_active)
+
+
+def _build_mixing_summary(clips: Sequence[NarrationClipSpec]) -> Dict[str, Any]:
+    count = len(clips)
+    max_concurrent = compute_max_concurrent_clips(clips)
+    if count <= 1 or max_concurrent <= 0:
+        return {
+            "policy": MIXING_GAIN_POLICY,
+            "input_count": count,
+            "max_concurrent_clips": max_concurrent,
+            "amix_compensation_gain": 1.0,
+            "effective_per_clip_gain": 1.0,
+        }
+    compensation_gain = count / float(max_concurrent)
+    effective_gain = 1.0 / float(max_concurrent)
+    return {
+        "policy": MIXING_GAIN_POLICY,
+        "input_count": count,
+        "max_concurrent_clips": max_concurrent,
+        "amix_compensation_gain": round(compensation_gain, 6),
+        "effective_per_clip_gain": round(effective_gain, 6),
+    }
+
+
+def _empty_narration_plan(
+    *,
+    mode: str,
+    audio_settings: AudioEncodingSettings,
+    total_samples: int,
+    unassigned_clip_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    return {
+        "enabled": False,
+        "mode": mode,
+        "audio_settings": audio_settings,
+        "clips": [],
+        "unassigned_clip_ids": list(unassigned_clip_ids or []),
+        "overlaps": [],
+        "mixing": _build_mixing_summary([]),
+        "total_samples": total_samples,
+    }
 def _load_lesson_config(frame_manifest: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], Optional[Path]]:
     raw_cfg_path = frame_manifest.get("config_path")
     if not isinstance(raw_cfg_path, str) or not raw_cfg_path.strip():
@@ -122,30 +192,22 @@ def load_and_validate_narration(
     audio_settings = resolve_audio_encoding_settings(lesson_config or {})
 
     if not include_narration:
-        return {
-            "enabled": False,
-            "mode": "silent_forced",
-            "audio_settings": audio_settings,
-            "clips": [],
-            "unassigned_clip_ids": [],
-            "overlaps": [],
-            "total_samples": int(round(expected_duration * audio_settings.sample_rate)),
-        }
+        return _empty_narration_plan(
+            mode="silent_forced",
+            audio_settings=audio_settings,
+            total_samples=int(round(expected_duration * audio_settings.sample_rate)),
+        )
 
     if lesson_config is None or lesson_dir is None:
         if require_narration:
             raise NarrationError(
                 "Narration is required, but lesson config_path is missing or unreadable in render_manifest.json."
             )
-        return {
-            "enabled": False,
-            "mode": "silent",
-            "audio_settings": audio_settings,
-            "clips": [],
-            "unassigned_clip_ids": [],
-            "overlaps": [],
-            "total_samples": int(round(expected_duration * audio_settings.sample_rate)),
-        }
+        return _empty_narration_plan(
+            mode="silent",
+            audio_settings=audio_settings,
+            total_samples=int(round(expected_duration * audio_settings.sample_rate)),
+        )
 
     audio_cfg = lesson_config.get("audio")
     if audio_cfg is None:
@@ -283,15 +345,12 @@ def load_and_validate_narration(
     if not staged:
         if require_narration:
             raise NarrationError("No assigned narration audio clips were found in audio.narration.")
-        return {
-            "enabled": False,
-            "mode": "silent_unassigned" if unassigned_ids else "silent",
-            "audio_settings": audio_settings,
-            "clips": [],
-            "unassigned_clip_ids": unassigned_ids,
-            "overlaps": [],
-            "total_samples": total_samples,
-        }
+        return _empty_narration_plan(
+            mode="silent_unassigned" if unassigned_ids else "silent",
+            audio_settings=audio_settings,
+            total_samples=total_samples,
+            unassigned_clip_ids=unassigned_ids,
+        )
 
     staged.sort(key=lambda item: (item[0], item[1]))
     clips = [item[2] for item in staged]
@@ -321,6 +380,7 @@ def load_and_validate_narration(
         "clips": clips,
         "unassigned_clip_ids": unassigned_ids,
         "overlaps": overlaps,
+        "mixing": _build_mixing_summary(clips),
         "total_samples": total_samples,
     }
 
@@ -332,12 +392,19 @@ def build_narration_filter_complex(
     total_samples: int,
     channel_layout: str = DEFAULT_AUDIO_CHANNEL_LAYOUT,
 ) -> str:
-    """Build a deterministic sample-accurate FFmpeg filter_complex graph for narration.
+    """Build a deterministic, clipping-safe FFmpeg filter_complex graph for narration.
 
-    Compatible with FFmpeg 4.3+ through FFmpeg 7+ (avoids FFmpeg 4.4-only amix normalize=0).
-    Every clip is resampled to the target sample rate/layout, delayed by exact integer
-    samples, padded and trimmed to ``total_samples``, and mixed at unity gain without
-    time-stretching or shifting clips.
+    Mixing gain policy (``concurrency_headroom_scaling``):
+    - Let ``N = len(clips)`` and ``M = compute_max_concurrent_clips(clips)``.
+    - Single clip (``N == 1``): direct path without ``amix`` (exact unity gain ``1.0``).
+    - Multiple clips (``N >= 2``): ``amix=inputs=N:duration=first:dropout_transition=0``
+      (which applies default ``1/N`` normalization across FFmpeg 4.3+ through FFmpeg 7+),
+      followed by static compensation gain ``G = N / M`` so the effective per-clip gain
+      is ``1 / M``:
+        * Sequential clips (``M == 1``): ``G = N`` -> unity gain ``1.0`` per clip.
+        * Overlapping clips (``M >= 2``): ``G = N / M`` -> worst-case sum of ``M``
+          full-scale simultaneous inputs is bounded at ``1.0`` (zero digital clipping).
+          When ``M == N`` (``G == 1.0``), the ``volume`` filter is omitted.
     """
     if not clips:
         raise ValueError("clips must be non-empty when building narration filter_complex.")
@@ -375,11 +442,19 @@ def build_narration_filter_complex(
         )
 
     count = len(clips)
+    max_concurrent = max(1, compute_max_concurrent_clips(clips))
+    if max_concurrent == 1:
+        gain_part = f",volume={count}"
+    elif max_concurrent < count:
+        gain_part = f",volume={count / float(max_concurrent):.6f}"
+    else:
+        gain_part = ""
+
     mix_chain = (
         "".join(labels)
-        + f"amix=inputs={count}:duration=first:dropout_transition=0,"
-        + f"volume={count},"
-        + f"atrim=start_sample=0:end_sample={total_samples},"
+        + f"amix=inputs={count}:duration=first:dropout_transition=0"
+        + gain_part
+        + f",atrim=start_sample=0:end_sample={total_samples},"
         + "asetpts=PTS-STARTPTS[aout]"
     )
     chains.append(mix_chain)

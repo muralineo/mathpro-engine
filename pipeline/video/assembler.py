@@ -468,6 +468,7 @@ def assemble_video(
         "clips": [],
         "unassigned_clip_ids": [],
         "overlaps": [],
+        "mixing": None,
         "total_samples": 0,
     }
 
@@ -503,6 +504,7 @@ def assemble_video(
             "clips": [c.to_dict() for c in narration_clips],
             "unassigned_clip_ids": list(narration_plan["unassigned_clip_ids"]),
             "overlaps": list(narration_plan["overlaps"]),
+            "mixing": narration_plan["mixing"],
             "total_samples": int(narration_plan["total_samples"]),
         }
 
