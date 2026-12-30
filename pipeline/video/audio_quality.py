@@ -764,27 +764,24 @@ def _scan_f32le_chunk(data: bytes) -> int:
             f"Internal PCM framing error: expected 4-byte-aligned chunk, got {len(data)} bytes."
         )
     samples = array.array("f")
+    isfinite = math.isfinite
+    clipped = 0
+    non_finite = 0
     if samples.itemsize == 4:
         samples.frombytes(data)
         if sys.byteorder != "little":
             samples.byteswap()
-        if not math.isfinite(sum(samples)):
-            non_finite = sum(1 for x in samples if not math.isfinite(x))
-            raise _InvalidPcmError(
-                f"Invalid decoded float32 PCM: detected {non_finite} non-finite sample(s) "
-                "(NaN or infinity)."
-            )
-        if max(samples) < 1.0 and min(samples) > -1.0:
-            return 0
-        return sum(1 for x in samples if x >= 1.0 or x <= -1.0)
-
-    clipped = 0
-    non_finite = 0
-    for (x,) in struct.iter_unpack("<f", data):
-        if not math.isfinite(x):
-            non_finite += 1
-        elif x >= 1.0 or x <= -1.0:
-            clipped += 1
+        for x in samples:
+            if not isfinite(x):
+                non_finite += 1
+            elif x >= 1.0 or x <= -1.0:
+                clipped += 1
+    else:
+        for (x,) in struct.iter_unpack("<f", data):
+            if not isfinite(x):
+                non_finite += 1
+            elif x >= 1.0 or x <= -1.0:
+                clipped += 1
     if non_finite:
         raise _InvalidPcmError(
             f"Invalid decoded float32 PCM: detected {non_finite} non-finite sample(s) "

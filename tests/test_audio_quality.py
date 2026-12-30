@@ -1083,6 +1083,35 @@ class TestStreamingAudioQualityMeasurement(unittest.TestCase):
                 )
                 self.assertEqual(eval_no_norm["validation_status"], "unavailable")
 
+    def test_large_finite_float32_samples_not_rejected_by_sum_overflow(self) -> None:
+        flt_max = struct.unpack("<f", b"\xff\xff\x7f\x7f")[0]
+        self.assertTrue(math.isfinite(flt_max))
+        samples = [0.0, flt_max, flt_max, flt_max, flt_max, -0.5, -flt_max, -flt_max, 0.25]
+        raw = struct.pack(f"<{len(samples)}f", *samples)
+
+        with mock.patch("builtins.sum", side_effect=AssertionError("sum() must not be used")):
+            self.assertEqual(_scan_f32le_chunk(raw), 6)
+
+        stderr_bytes = _sample_ebur128_stderr().encode("utf-8")
+        fake_proc = _FakePopen(_ChunkedReader([raw]), stderr_bytes, returncode=0)
+        with mock.patch("pipeline.video.audio_quality.subprocess.Popen", return_value=fake_proc):
+            report = measure_audio_quality(
+                Path("large_finite.mp4"), ffmpeg_binary="ffmpeg", probe_meta=self._PROBE_META
+            )
+        self.assertTrue(report["available"])
+        self.assertEqual(report["clipped_samples"], 6)
+        self.assertEqual(report["validation_status"], "measured")
+        self.assertIsNone(report["error"])
+
+        for label, bad_val in (
+            ("nan", float("nan")),
+            ("pos_inf", float("inf")),
+            ("neg_inf", float("-inf")),
+        ):
+            with self.subTest(bad_val=label):
+                with self.assertRaises(ValueError):
+                    _scan_f32le_chunk(struct.pack("<f", bad_val))
+
     def test_ffmpeg_failure_cleanup_and_concurrent_real_pipe_draining(self) -> None:
         # 1. Non-zero exit code with partial unaligned stdout reports FFmpeg failure (not truncation).
         fail_proc = _FakePopen(
