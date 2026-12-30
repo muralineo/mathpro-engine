@@ -1,0 +1,120 @@
+"""Data models for Stage 4.2 video assembly and FFprobe output validation."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional
+
+
+@dataclass(frozen=True)
+class VideoEncodingSettings:
+    """Validated FFmpeg encoding parameters for educational MP4 output."""
+
+    codec: str = "libx264"
+    pixel_format: str = "yuv420p"
+    crf: int = 18
+    preset: str = "medium"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class VideoProbeMetadata:
+    """Normalized metadata extracted from an MP4 file via FFprobe."""
+
+    file_size_bytes: int
+    container_format: str
+    format_names: List[str]
+    codec_name: Optional[str]
+    width: Optional[int]
+    height: Optional[int]
+    pixel_format: Optional[str]
+    avg_frame_rate: Optional[float]
+    r_frame_rate: Optional[float]
+    frame_rate: Optional[float]
+    duration: Optional[float]
+    duration_source: Optional[str]  # "stream" | "format" | None
+    frame_count: Optional[int]
+    frame_count_source: Optional[str]  # "nb_frames" | "nb_read_packets" | None
+    raw_format: Dict[str, Any] = field(default_factory=dict)
+    raw_video_stream: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "file_size_bytes": self.file_size_bytes,
+            "container_format": self.container_format,
+            "format_names": list(self.format_names),
+            "codec_name": self.codec_name,
+            "width": self.width,
+            "height": self.height,
+            "pixel_format": self.pixel_format,
+            "avg_frame_rate": self.avg_frame_rate,
+            "r_frame_rate": self.r_frame_rate,
+            "frame_rate": self.frame_rate,
+            "duration": self.duration,
+            "duration_source": self.duration_source,
+            "frame_count": self.frame_count,
+            "frame_count_source": self.frame_count_source,
+        }
+
+
+@dataclass
+class VideoValidationResult:
+    """Result of validating an assembled MP4 file against expected lesson specs."""
+
+    valid: bool
+    video_path: str
+    expected: Dict[str, Any]
+    actual: Optional[Dict[str, Any]]
+    checks: Dict[str, bool] = field(default_factory=dict)
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    ffprobe_version: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class VideoManifest:
+    """Atomic manifest persisted to output/<lesson_id>/video_manifest.json."""
+
+    lesson_id: str
+    source_frame_manifest: str
+    config_path: Optional[str]
+    output_filename: str
+    output_path: str
+    file_size_bytes: int
+    expected_fps: int
+    actual_fps: Optional[float]
+    resolution: Dict[str, int]
+    actual_resolution: Optional[Dict[str, Optional[int]]]
+    expected_frame_count: int
+    actual_frame_count: Optional[int]
+    expected_duration: float
+    actual_duration: Optional[float]
+    codec: str
+    actual_codec: Optional[str]
+    pixel_format: str
+    actual_pixel_format: Optional[str]
+    crf: int
+    preset: str
+    status: str  # "succeeded" | "failed"
+    assembly_status: str  # "succeeded" | "failed" | "skipped"
+    validation_status: str  # "succeeded" | "failed" | "skipped"
+    promoted: bool
+    preserved_existing_output: bool
+    started_at: str
+    finished_at: str
+    elapsed_seconds: float
+    ffmpeg_version: Optional[str] = None
+    ffprobe_version: Optional[str] = None
+    ffmpeg_command: List[str] = field(default_factory=list)
+    validation: Optional[Dict[str, Any]] = None
+    probe: Optional[Dict[str, Any]] = None
+    git_commit_sha: Optional[str] = None
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
