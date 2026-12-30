@@ -40,6 +40,14 @@ export class ComponentRegistry {
     return Array.from(this.registry.keys()).sort();
   }
 
+  resolveClass(componentConfig) {
+    if (!componentConfig || typeof componentConfig !== 'object') return null;
+    if (componentConfig.type === 'custom' && typeof componentConfig.props?.component === 'string') {
+      return this.registry.get(componentConfig.props.component) || null;
+    }
+    return this.registry.get(componentConfig.type) || null;
+  }
+
   create(componentConfig, context = {}) {
     if (!componentConfig || typeof componentConfig !== 'object') {
       throw new ComponentConfigError('Component configuration must be an object.');
@@ -48,10 +56,14 @@ export class ComponentRegistry {
       throw new ComponentConfigError('Component configuration requires a non-empty id.');
     }
     const { type } = componentConfig;
-    const ComponentClass = this.registry.get(type);
+    const requestedName =
+      type === 'custom' && typeof componentConfig.props?.component === 'string'
+        ? componentConfig.props.component
+        : type;
+    const ComponentClass = this.resolveClass(componentConfig);
     if (!ComponentClass) {
       throw new ComponentConfigError(
-        `Unknown component type '${type}'. Registered types: ${this.listTypes().join(', ')}`
+        `Unknown component type '${requestedName}'. Registered types: ${this.listTypes().join(', ')}`
       );
     }
     if (typeof ComponentClass.validateProps === 'function') {

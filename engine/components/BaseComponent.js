@@ -111,6 +111,7 @@ export class BaseComponent {
       drawProgress: Number.isFinite(this.props.initialDrawProgress) ? this.props.initialDrawProgress : 1,
       revealProgress: Number.isFinite(this.props.initialRevealProgress) ? this.props.initialRevealProgress : 1,
       stepProgress: Number.isFinite(this.props.initialStepProgress) ? this.props.initialStepProgress : 1,
+      counterValue: Number.isFinite(this.props.initialCounterValue) ? this.props.initialCounterValue : 0,
       emissiveBoost: 0
     };
   }

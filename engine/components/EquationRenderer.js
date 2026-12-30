@@ -15,12 +15,15 @@ function escapeHtml(text) {
     .replace(/'/g, '&#39;');
 }
 
-export function formatMathExpression(raw) {
-  const safe = escapeHtml(raw);
+export function formatMathExpression(raw, counterText = null) {
+  const substituted = counterText !== null ? String(raw).replace(/\{\{counter\}\}/g, counterText) : String(raw);
+  const safe = escapeHtml(substituted);
   // Replace \frac{num}{den}
   let html = safe.replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, (_m, num, den) => {
     return `<span class="mp-frac"><span class="mp-frac-num">${num}</span><span class="mp-frac-den">${den}</span></span>`;
   });
+  // Replace generic color tokens: {blue:a}, {green:b}, {orange:c}, etc.
+  html = html.replace(/\{([a-zA-Z0-9_-]+):([^{}]+)\}/g, '<span class="mp-hl-$1">$2</span>');
   // Replace superscripts ^{...} and ^x (do not consume trailing + / - operators like x^2+1)
   html = html.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>');
   html = html.replace(/\^([a-zA-Z0-9]+)/g, '<sup>$1</sup>');
@@ -72,9 +75,12 @@ export class EquationRenderer extends BaseComponent {
     }
 
     const expr = this.props.expression || this.props.formula;
+    this._exprTemplate = expr;
+    this._hasCounterPlaceholder = String(expr).includes('{{counter}}');
+    this._lastCounterDisplay = null;
     const main = doc.createElement('div');
     main.className = 'mp-equation-main';
-    main.innerHTML = formatMathExpression(expr);
+    main.innerHTML = formatMathExpression(expr, this._getCounterDisplay());
     this._mainEl = main;
     if (this.props.color && context.themeManager) {
       main.style.color = context.themeManager.resolveColor(this.props.color);
@@ -96,17 +102,42 @@ export class EquationRenderer extends BaseComponent {
       root.appendChild(list);
     }
 
-    if (this.props.subtitle) {
+    this._subtitleEl = null;
+    this._counterSubtitles = Array.isArray(this.props.counterSubtitles) ? this.props.counterSubtitles : null;
+    if (this.props.subtitle || (this._counterSubtitles && this._counterSubtitles.length > 0)) {
       const sub = doc.createElement('div');
       sub.className = 'mp-equation-subtitle';
-      sub.textContent = this.props.subtitle;
+      sub.textContent = this._resolveSubtitleText();
       root.appendChild(sub);
+      this._subtitleEl = sub;
     }
 
     this._baseTransform = layoutPos === 'center' ? 'translate(-50%, -50%)' : '';
     this.element = root;
     this.update(context);
     return this;
+  }
+
+  _getCounterDisplay() {
+    const val = Math.round(this.state.counterValue || 0);
+    if (val === 0 && this.props.counterZeroText !== undefined) {
+      return String(this.props.counterZeroText);
+    }
+    return String(val);
+  }
+
+  _resolveSubtitleText() {
+    const val = Math.round(this.state.counterValue || 0);
+    if (this._counterSubtitles && this._counterSubtitles.length > 0) {
+      for (const rule of this._counterSubtitles) {
+        if (val <= rule.max) {
+          return String(rule.text).replace(/\{\{counter\}\}/g, String(val));
+        }
+      }
+      const last = this._counterSubtitles[this._counterSubtitles.length - 1];
+      return String(last.text).replace(/\{\{counter\}\}/g, String(val));
+    }
+    return this.props.subtitle || '';
   }
 
   applyTheme(_theme, themeManager) {
@@ -117,6 +148,18 @@ export class EquationRenderer extends BaseComponent {
 
   update() {
     this.applyTransformToElement(this._baseTransform);
+    if (this._hasCounterPlaceholder || this._counterSubtitles) {
+      const display = this._getCounterDisplay();
+      if (display !== this._lastCounterDisplay) {
+        this._lastCounterDisplay = display;
+        if (this._mainEl && this._hasCounterPlaceholder) {
+          this._mainEl.innerHTML = formatMathExpression(this._exprTemplate, display);
+        }
+        if (this._subtitleEl && this._counterSubtitles) {
+          this._subtitleEl.textContent = this._resolveSubtitleText();
+        }
+      }
+    }
     const total = this.stepElements ? this.stepElements.length : 0;
     if (total === 0) return;
 
