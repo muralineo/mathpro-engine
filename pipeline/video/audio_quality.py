@@ -537,18 +537,26 @@ def append_loudnorm_pass1_filter(
     base_filter_complex: str,
     *,
     settings: AudioNormalizationSettings,
+    sample_rate: int = 48000,
+    channel_layout: str = "stereo",
 ) -> str:
-    """Append the Pass 1 ``loudnorm`` measurement stage to a filter graph ending in ``[aout]``."""
+    """Append the Pass 1 ``loudnorm`` measurement stage to a filter graph ending in ``[aout]``.
+
+    Explicitly inserts ``aformat`` before ``loudnorm`` because FFmpeg 4.3 can otherwise
+    propagate ``loudnorm``'s internal 192 kHz rate upstream into ``atrim=end_sample=...``,
+    truncating the audio timeline by 4x.
+    """
     if not base_filter_complex.endswith("[aout]"):
         raise ValueError("base_filter_complex must end with '[aout]'.")
     pre_graph = base_filter_complex[:-6] + "[aout_pre]"
+    pin_fmt = f"aformat=sample_fmts=fltp:sample_rates={int(sample_rate)}:channel_layouts={channel_layout}"
     ln = (
         f"loudnorm=I={settings.target_lufs:.2f}"
         f":TP={settings.true_peak:.2f}"
         f":LRA={settings.lra:.2f}"
         f":print_format=json"
     )
-    return f"{pre_graph};[aout_pre]{ln}[aout_ln]"
+    return f"{pre_graph};[aout_pre]{pin_fmt},{ln}[aout_ln]"
 
 
 def append_loudnorm_pass2_filter(
@@ -560,14 +568,16 @@ def append_loudnorm_pass2_filter(
     total_samples: int,
     channel_layout: str,
 ) -> str:
-    """Append Pass 2 ``loudnorm`` with explicit resampling and exact sample-count trim.
+    """Append Pass 2 ``loudnorm`` with explicit pre-pinning, resampling, and sample-count trim.
 
-    FFmpeg's ``loudnorm`` internally upsamples to 192 kHz; ``aresample`` + ``aformat`` +
-    ``atrim`` restore the configured sample rate, channel layout, and exact timeline length.
+    FFmpeg's ``loudnorm`` internally upsamples to 192 kHz and (in FFmpeg 4.3) can negotiate
+    192 kHz upstream into ``atrim=end_sample=...`` unless ``aformat`` pins the input rate
+    before ``loudnorm`` as well as after ``aresample``.
     """
     if not base_filter_complex.endswith("[aout]"):
         raise ValueError("base_filter_complex must end with '[aout]'.")
     pre_graph = base_filter_complex[:-6] + "[aout_pre]"
+    pin_fmt = f"aformat=sample_fmts=fltp:sample_rates={int(sample_rate)}:channel_layouts={channel_layout}"
     ln = (
         f"loudnorm=I={settings.target_lufs:.2f}"
         f":TP={settings.true_peak:.2f}"
@@ -581,9 +591,9 @@ def append_loudnorm_pass2_filter(
         f":print_format=json"
     )
     return (
-        f"{pre_graph};[aout_pre]{ln},"
+        f"{pre_graph};[aout_pre]{pin_fmt},{ln},"
         f"aresample={int(sample_rate)},"
-        f"aformat=sample_fmts=fltp:sample_rates={int(sample_rate)}:channel_layouts={channel_layout},"
+        f"{pin_fmt},"
         f"atrim=start_sample=0:end_sample={int(total_samples)},"
         f"asetpts=PTS-STARTPTS[aout]"
     )
@@ -644,6 +654,8 @@ def run_loudnorm_pass1(
     narration_clips: Sequence[NarrationClipSpec] = (),
     bgm_tracks: Sequence[BgmTrackSpec] = (),
     sfx_clips: Sequence[SfxClipSpec] = (),
+    sample_rate: int = 48000,
+    channel_layout: str = "stereo",
 ) -> Tuple[Dict[str, Any], List[str], str]:
     """Verify ``loudnorm`` availability, execute Pass 1, and return parsed measurements."""
     if not check_ffmpeg_filter_available(ffmpeg_binary, "loudnorm"):
@@ -655,6 +667,8 @@ def run_loudnorm_pass1(
     pass1_graph = append_loudnorm_pass1_filter(
         base_filter_complex_pass1,
         settings=settings,
+        sample_rate=sample_rate,
+        channel_layout=channel_layout,
     )
     cmd = build_loudnorm_pass1_command(
         ffmpeg_binary=ffmpeg_binary,

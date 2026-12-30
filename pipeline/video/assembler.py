@@ -681,6 +681,8 @@ def assemble_video(
                     narration_clips=narration_clips if narration_enabled else (),
                     bgm_tracks=bgm_tracks if bgm_enabled else (),
                     sfx_clips=sfx_clips if sfx_enabled else (),
+                    sample_rate=audio_settings.sample_rate,
+                    channel_layout=audio_settings.channel_layout,
                 )
                 audio_normalization_manifest["measured_input"] = {
                     "integrated_loudness": pass1_measured["input_i"],
