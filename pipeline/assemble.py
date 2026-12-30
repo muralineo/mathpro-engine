@@ -25,6 +25,7 @@ from pipeline.video.assembler import (
 )
 from pipeline.video.ffprobe import VideoAssemblyError
 from pipeline.video.models import VideoManifest, VideoValidationResult
+from pipeline.video.narration import NarrationError
 
 
 def _crf_int(raw: str) -> int:
@@ -90,6 +91,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip encoding and validate an existing MP4 output with FFprobe.",
     )
     parser.add_argument(
+        "--silent",
+        action="store_true",
+        help="Stage 4.3.1: Force silent video assembly/validation even when narration clips are assigned.",
+    )
+    parser.add_argument(
+        "--require-narration",
+        action="store_true",
+        help="Stage 4.3.1: Fail if no narration audio clips are assigned or if any narration clip has file=null.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit structured JSON manifest or validation result to stdout.",
@@ -114,6 +125,11 @@ def format_video_manifest_text(manifest: VideoManifest, manifest_path: Optional[
         origin = manifest.current_output.get("origin", "unknown")
         verified = manifest.current_output.get("verified", False)
         lines.append(f"Current:    origin={origin} | verified={verified}")
+    if manifest.narration:
+        n_mode = manifest.narration.get("mode", "silent")
+        n_clips = len(manifest.narration.get("clips", []))
+        n_overlaps = len(manifest.narration.get("overlaps", []))
+        lines.append(f"Narration:  mode={n_mode} | clips={n_clips} | overlaps={n_overlaps}")
     if manifest.preserved_existing_output:
         lines.append("Note:       Existing valid output file was preserved.")
     if manifest.error:
@@ -143,6 +159,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.silent and args.require_narration:
+        parser.error("Options --silent and --require-narration are mutually exclusive.")
+
+    include_narration = not args.silent
+
     try:
         if args.validate_only:
             result = validate_existing_video(
@@ -151,6 +172,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 codec=args.codec,
                 pixel_format=args.pixel_format,
                 ffprobe_binary=args.ffprobe_binary,
+                include_narration=include_narration,
+                require_narration=args.require_narration,
             )
             if args.json:
                 print(json.dumps(result.to_dict(), indent=2))
@@ -167,8 +190,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             preset=args.preset,
             ffmpeg_binary=args.ffmpeg_binary,
             ffprobe_binary=args.ffprobe_binary,
+            include_narration=include_narration,
+            require_narration=args.require_narration,
         )
-    except (SourceFrameError, VideoConfigError) as exc:
+    except (SourceFrameError, VideoConfigError, NarrationError) as exc:
         if args.json:
             print(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
         else:
