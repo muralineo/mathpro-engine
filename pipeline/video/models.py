@@ -113,6 +113,8 @@ class VideoManifest:
     ffmpeg_command: List[str] = field(default_factory=list)
     validation: Optional[Dict[str, Any]] = None
     probe: Optional[Dict[str, Any]] = None
+    last_attempt: Dict[str, Any] = field(default_factory=dict)
+    current_output: Dict[str, Any] = field(default_factory=dict)
     git_commit_sha: Optional[str] = None
     error: Optional[str] = None
 

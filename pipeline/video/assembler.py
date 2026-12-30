@@ -19,6 +19,7 @@ from pipeline.video.ffprobe import (
     BinaryNotFoundError,
     VideoAssemblyError,
     get_binary_version,
+    probe_video,
     resolve_binary,
     validate_video_file,
 )
@@ -294,22 +295,22 @@ def _write_video_log(logs_dir: Path, manifest: VideoManifest) -> None:
     log_path = logs_dir / "video.log"
     lines = [
         f"Mathpro Stage 4.2 Video Assembly Summary ({manifest.lesson_id})",
-        f"Status:      {manifest.status}",
-        f"Assembly:    {manifest.assembly_status}",
-        f"Validation:  {manifest.validation_status}",
-        f"Promoted:    {manifest.promoted}",
+        f"Attempt:     {manifest.status} (assembly={manifest.assembly_status}, validation={manifest.validation_status}, promoted={manifest.promoted})",
+        f"Current MP4: exists={manifest.current_output.get('exists')} origin={manifest.current_output.get('origin')} "
+        f"verified={manifest.current_output.get('verified')} size={manifest.current_output.get('file_size_bytes', manifest.file_size_bytes)} bytes",
         f"Preserved:   {manifest.preserved_existing_output}",
         f"Source:      {manifest.source_frame_manifest}",
         f"Output:      {manifest.output_path}",
-        f"Size bytes:  {manifest.file_size_bytes}",
         f"Expected:    {manifest.expected_frame_count} frames ({manifest.expected_duration:.3f}s @ {manifest.expected_fps} fps, {manifest.resolution['width']}x{manifest.resolution['height']})",
-        f"Codec:       {manifest.codec} (actual: {manifest.actual_codec or 'n/a'})",
-        f"Pixel fmt:   {manifest.pixel_format} (actual: {manifest.actual_pixel_format or 'n/a'})",
+        f"Codec:       {manifest.codec} (current actual: {manifest.actual_codec or 'n/a'})",
+        f"Pixel fmt:   {manifest.pixel_format} (current actual: {manifest.actual_pixel_format or 'n/a'})",
         f"CRF/Preset:  {manifest.crf} / {manifest.preset}",
         f"FFmpeg:      {manifest.ffmpeg_version or 'unavailable'}",
         f"FFprobe:     {manifest.ffprobe_version or 'unavailable'}",
         f"Elapsed:     {manifest.elapsed_seconds:.3f}s",
     ]
+    if manifest.current_output.get("probe_error"):
+        lines.append(f"Current MP4 probe error: {manifest.current_output['probe_error']}")
     if manifest.error:
         lines.append(f"Error:       {manifest.error}")
     if manifest.validation:
@@ -376,6 +377,7 @@ def assemble_video(
 
     ffmpeg_version: Optional[str] = None
     ffprobe_version: Optional[str] = None
+    resolved_ffprobe_bin: Optional[str] = None
     ffmpeg_cmd: List[str] = []
     assembly_status = "skipped"
     validation_status = "skipped"
@@ -394,6 +396,7 @@ def assemble_video(
             explicit_path=ffprobe_binary,
             env_var="MATHPRO_FFPROBE_BINARY",
         )
+        resolved_ffprobe_bin = ffprobe_bin
         ffmpeg_version = get_binary_version(ffmpeg_bin)
         ffprobe_version = get_binary_version(ffprobe_bin)
 
@@ -459,7 +462,7 @@ def assemble_video(
     except (BinaryNotFoundError, FFmpegExecutionError, OSError, VideoAssemblyError) as exc:
         if assembly_status == "skipped":
             assembly_status = "failed"
-        elif validation_status == "skipped":
+        elif assembly_status == "succeeded" and validation_status == "skipped":
             validation_status = "failed"
         error_message = str(exc)
     finally:
@@ -469,17 +472,94 @@ def assemble_video(
             except OSError:
                 pass
 
-    actual = validation_result.actual if validation_result is not None else None
-    actual_resolution = (
-        {"width": actual.get("width"), "height": actual.get("height")}
-        if isinstance(actual, dict)
-        else None
-    )
+    finished_at = _utc_now_iso()
+    elapsed_seconds = round(time.monotonic() - start_mono, 4)
+
+    candidate_probe = validation_result.actual if validation_result is not None else None
+    candidate_validation = validation_result.to_dict() if validation_result is not None else None
     succeeded = promoted and assembly_status == "succeeded" and validation_status == "succeeded"
-    file_size = (
-        final_output_path.stat().st_size
-        if succeeded and final_output_path.is_file()
-        else (final_output_path.stat().st_size if final_output_path.is_file() else 0)
+    attempt_status = "succeeded" if succeeded else "failed"
+
+    last_attempt: Dict[str, Any] = {
+        "status": attempt_status,
+        "assembly_status": assembly_status,
+        "validation_status": validation_status,
+        "promoted": promoted,
+        "error": error_message,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "elapsed_seconds": elapsed_seconds,
+        "ffmpeg_command": list(ffmpeg_cmd),
+        "candidate_probe": candidate_probe,
+        "candidate_validation": candidate_validation,
+    }
+
+    preserved_existing = not promoted and had_existing_output and final_output_path.is_file()
+    if promoted:
+        current_exists = final_output_path.is_file()
+        current_size = final_output_path.stat().st_size if current_exists else 0
+        current_output: Dict[str, Any] = {
+            "exists": current_exists,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": current_size,
+            "origin": "promoted_by_last_attempt",
+            "promoted_by_last_attempt": True,
+            "preserved_from_previous_attempt": False,
+            "verified": True,
+            "probe": candidate_probe,
+            "probe_error": None,
+        }
+    elif preserved_existing:
+        current_size = final_output_path.stat().st_size
+        preserved_probe: Optional[Dict[str, Any]] = None
+        preserved_verified = False
+        preserved_probe_error: Optional[str] = None
+        try:
+            preserved_meta, probed_version = probe_video(
+                final_output_path,
+                ffprobe_binary=resolved_ffprobe_bin or ffprobe_binary,
+            )
+            preserved_probe = preserved_meta.to_dict()
+            preserved_verified = True
+            if probed_version and not ffprobe_version:
+                ffprobe_version = probed_version
+        except (BinaryNotFoundError, VideoAssemblyError, OSError) as exc:
+            preserved_probe_error = str(exc)
+
+        current_output = {
+            "exists": True,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": current_size,
+            "origin": "preserved_from_previous_attempt",
+            "promoted_by_last_attempt": False,
+            "preserved_from_previous_attempt": True,
+            "verified": preserved_verified,
+            "probe": preserved_probe,
+            "probe_error": preserved_probe_error,
+        }
+    else:
+        current_output = {
+            "exists": False,
+            "path": str(final_output_path),
+            "filename": final_output_path.name,
+            "file_size_bytes": 0,
+            "origin": "none",
+            "promoted_by_last_attempt": False,
+            "preserved_from_previous_attempt": False,
+            "verified": False,
+            "probe": None,
+            "probe_error": None,
+        }
+
+    # Top-level actual_* and probe strictly reflect current_output on disk,
+    # NEVER a rejected temporary candidate.
+    current_probe = current_output["probe"]
+    current_resolution = (
+        {"width": current_probe.get("width"), "height": current_probe.get("height")}
+        if isinstance(current_probe, dict)
+        else None
     )
 
     manifest = VideoManifest(
@@ -488,34 +568,36 @@ def assemble_video(
         config_path=frame_manifest.get("config_path"),
         output_filename=final_output_path.name,
         output_path=str(final_output_path),
-        file_size_bytes=file_size,
+        file_size_bytes=current_output["file_size_bytes"],
         expected_fps=expected_fps,
-        actual_fps=actual.get("frame_rate") if isinstance(actual, dict) else None,
+        actual_fps=current_probe.get("frame_rate") if isinstance(current_probe, dict) else None,
         resolution={"width": expected_width, "height": expected_height},
-        actual_resolution=actual_resolution,
+        actual_resolution=current_resolution,
         expected_frame_count=expected_frame_count,
-        actual_frame_count=actual.get("frame_count") if isinstance(actual, dict) else None,
+        actual_frame_count=current_probe.get("frame_count") if isinstance(current_probe, dict) else None,
         expected_duration=expected_duration,
-        actual_duration=actual.get("duration") if isinstance(actual, dict) else None,
+        actual_duration=current_probe.get("duration") if isinstance(current_probe, dict) else None,
         codec=settings.codec,
-        actual_codec=actual.get("codec_name") if isinstance(actual, dict) else None,
+        actual_codec=current_probe.get("codec_name") if isinstance(current_probe, dict) else None,
         pixel_format=settings.pixel_format,
-        actual_pixel_format=actual.get("pixel_format") if isinstance(actual, dict) else None,
+        actual_pixel_format=current_probe.get("pixel_format") if isinstance(current_probe, dict) else None,
         crf=settings.crf,
         preset=settings.preset,
-        status="succeeded" if succeeded else "failed",
+        status=attempt_status,
         assembly_status=assembly_status,
         validation_status=validation_status,
         promoted=promoted,
-        preserved_existing_output=(not promoted and had_existing_output and final_output_path.is_file()),
+        preserved_existing_output=preserved_existing,
         started_at=started_at,
-        finished_at=_utc_now_iso(),
-        elapsed_seconds=round(time.monotonic() - start_mono, 4),
+        finished_at=finished_at,
+        elapsed_seconds=elapsed_seconds,
         ffmpeg_version=ffmpeg_version,
         ffprobe_version=ffprobe_version,
         ffmpeg_command=ffmpeg_cmd,
-        validation=validation_result.to_dict() if validation_result is not None else None,
-        probe=actual,
+        validation=candidate_validation,
+        probe=current_probe,
+        last_attempt=last_attempt,
+        current_output=current_output,
         git_commit_sha=commit_sha,
         error=error_message,
     )

@@ -97,13 +97,11 @@ Only when validation passes is the temporary MP4 promoted to the final path via 
 
 ## Video Manifest Format
 
-`video_manifest.json` is written atomically and records:
+`video_manifest.json` is written atomically and explicitly separates the **latest assembly attempt** from the **MP4 currently on disk**:
 
-- `lesson_id`, `source_frame_manifest`, `config_path`, `output_filename`, `output_path`, `file_size_bytes`
-- Expected and actual `fps`, `resolution`, `frame_count`, `duration`, `codec`, `pixel_format`, plus `crf` and `preset`
-- `status`, `assembly_status`, `validation_status`, `promoted`, `preserved_existing_output`
-- `started_at`, `finished_at`, `elapsed_seconds`, `ffmpeg_version`, `ffprobe_version`, `ffmpeg_command`
-- `validation` (full `VideoValidationResult`), `probe` (normalized FFprobe metadata), `git_commit_sha`, `error`
+- **`last_attempt`**: `status`, `assembly_status`, `validation_status`, `promoted`, `error`, `started_at`, `finished_at`, `elapsed_seconds`, `ffmpeg_command`, `candidate_probe` (FFprobe metadata of the temporary candidate if probed), and `candidate_validation`.
+- **`current_output`**: `exists`, `path`, `filename`, `file_size_bytes`, `origin` (`"promoted_by_last_attempt"`, `"preserved_from_previous_attempt"`, or `"none"`), `promoted_by_last_attempt`, `preserved_from_previous_attempt`, `verified`, `probe` (actual FFprobe metadata of the MP4 on disk — **never** a rejected candidate's metadata), and `probe_error` (when `exists=true` but probing the preserved file failed or FFprobe was unavailable).
+- **Backward-compatible top-level fields**: `lesson_id`, `source_frame_manifest`, `config_path`, `output_filename`, `output_path`, expected settings (`expected_fps`, `resolution`, `expected_frame_count`, `expected_duration`, `codec`, `pixel_format`, `crf`, `preset`), attempt summary (`status`, `assembly_status`, `validation_status`, `promoted`, `preserved_existing_output`, `validation`, `error`), and `file_size_bytes` / `actual_*` / `probe` (strictly reflecting `current_output`).
 
 ## Troubleshooting
 

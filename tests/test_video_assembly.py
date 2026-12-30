@@ -413,6 +413,20 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
             self.assertEqual(disk["lesson_id"], "demo-vid")
             self.assertEqual(disk["actual_frame_count"], 6)
             self.assertEqual(disk["actual_codec"], "h264")
+            self.assertEqual(disk["last_attempt"]["status"], "succeeded")
+            self.assertEqual(disk["last_attempt"]["assembly_status"], "succeeded")
+            self.assertEqual(disk["last_attempt"]["validation_status"], "succeeded")
+            self.assertTrue(disk["last_attempt"]["promoted"])
+            self.assertIsNone(disk["last_attempt"]["error"])
+            self.assertEqual(disk["last_attempt"]["candidate_probe"]["width"], 320)
+            self.assertTrue(disk["current_output"]["exists"])
+            self.assertEqual(disk["current_output"]["origin"], "promoted_by_last_attempt")
+            self.assertTrue(disk["current_output"]["promoted_by_last_attempt"])
+            self.assertFalse(disk["current_output"]["preserved_from_previous_attempt"])
+            self.assertTrue(disk["current_output"]["verified"])
+            self.assertEqual(disk["current_output"]["file_size_bytes"], len(b"fake-mp4-data"))
+            self.assertEqual(disk["current_output"]["probe"]["codec_name"], "h264")
+            self.assertIsNone(disk["current_output"]["probe_error"])
             self.assertEqual((lesson_out / "logs" / "ffmpeg.log").is_file(), True)
             self.assertEqual((lesson_out / "logs" / "video.log").is_file(), True)
             # Stage 4.1 render_manifest.json untouched
@@ -429,7 +443,11 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
                     raise FFmpegNotFoundError("ffmpeg missing")
                 return "/usr/bin/ffprobe"
 
-            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=_missing_ffmpeg):
+            # Case A: FFmpeg missing, FFprobe available -> preserved MP4 is verified
+            probe_run = _make_mock_subprocess_run()
+            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=_missing_ffmpeg), \
+                 mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=self._mock_resolve), \
+                 mock.patch("pipeline.video.ffprobe.subprocess.run", side_effect=probe_run):
                 manifest = assemble_video(lesson_out)
 
             self.assertEqual(manifest.status, "failed")
@@ -437,6 +455,29 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
             self.assertTrue(manifest.preserved_existing_output)
             self.assertEqual(existing.read_bytes(), b"good-existing-video")
             self.assertIn("ffmpeg missing", manifest.error or "")
+            self.assertEqual(manifest.last_attempt["status"], "failed")
+            self.assertIsNone(manifest.last_attempt["candidate_probe"])
+            self.assertTrue(manifest.current_output["exists"])
+            self.assertEqual(manifest.current_output["origin"], "preserved_from_previous_attempt")
+            self.assertTrue(manifest.current_output["preserved_from_previous_attempt"])
+            self.assertFalse(manifest.current_output["promoted_by_last_attempt"])
+            self.assertEqual(manifest.current_output["file_size_bytes"], len(b"good-existing-video"))
+            self.assertTrue(manifest.current_output["verified"])
+            self.assertEqual(manifest.current_output["probe"]["width"], 320)
+            self.assertEqual(manifest.actual_resolution, {"width": 320, "height": 180})
+
+            # Case B: FFmpeg missing AND FFprobe unavailable -> preserved MP4 unverified with probe_error
+            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=_missing_ffmpeg), \
+                 mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=FFprobeNotFoundError("ffprobe unavailable")):
+                manifest_unverified = assemble_video(lesson_out)
+
+            self.assertEqual(manifest_unverified.status, "failed")
+            self.assertTrue(manifest_unverified.preserved_existing_output)
+            self.assertFalse(manifest_unverified.current_output["verified"])
+            self.assertIsNone(manifest_unverified.current_output["probe"])
+            self.assertIn("ffprobe unavailable", manifest_unverified.current_output["probe_error"] or "")
+            self.assertIsNone(manifest_unverified.probe)
+            self.assertIsNone(manifest_unverified.actual_resolution)
 
     def test_ffmpeg_failure_and_validation_failure_preserve_existing_mp4_and_cleanup_temp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -444,7 +485,7 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
             existing = lesson_out / "preserve-vid.mp4"
             existing.write_bytes(b"original-valid-mp4")
 
-            # 1. FFmpeg exits nonzero
+            # 1. FFmpeg exits nonzero -> preserved MP4 probed cleanly, candidate_probe is None
             fail_run = _make_mock_subprocess_run(ffmpeg_rc=1, ffmpeg_stderr="encoder error boom")
             with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=self._mock_resolve), \
                  mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=self._mock_resolve), \
@@ -459,13 +500,38 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
             self.assertIn("encoder error boom", m1.error or "")
             self.assertIn("encoder error boom", (lesson_out / "logs" / "ffmpeg.log").read_text(encoding="utf-8"))
             self.assertEqual([p for p in lesson_out.iterdir() if ".tmp." in p.name], [])
+            self.assertEqual(m1.last_attempt["status"], "failed")
+            self.assertEqual(m1.last_attempt["validation_status"], "skipped")
+            self.assertIsNone(m1.last_attempt["candidate_probe"])
+            self.assertEqual(m1.current_output["origin"], "preserved_from_previous_attempt")
+            self.assertTrue(m1.current_output["verified"])
+            self.assertEqual(m1.current_output["file_size_bytes"], len(b"original-valid-mp4"))
+            self.assertEqual(m1.current_output["probe"]["width"], 320)
+            self.assertEqual(m1.probe["codec_name"], "h264")
 
-            # 2. FFmpeg succeeds, but FFprobe detects wrong resolution
-            bad_probe_run = _make_mock_subprocess_run(probe_json=_probe_payload(width=100, height=100))
+            # 2. FFmpeg succeeds, FFprobe rejects temporary candidate (100x100 vp9),
+            #    while preserved final MP4 is genuinely 320x180 h264 -> metadata MUST NOT mix!
+            candidate_payload = _probe_payload(width=100, height=100, codec_name="vp9", nb_frames="2")
+            preserved_payload = _probe_payload(width=320, height=180, codec_name="h264", nb_frames="6")
+
+            def _path_aware_run(cmd, *args, **kwargs):
+                cmd_list = [str(c) for c in cmd]
+                exe = Path(cmd_list[0]).name.lower()
+                if exe in ("git", "git.exe"):
+                    return subprocess.CompletedProcess(cmd_list, 0, stdout="deadbeef\n", stderr="")
+                if "-version" in cmd_list:
+                    return subprocess.CompletedProcess(cmd_list, 0, stdout="mock version 1.0\n", stderr="")
+                if "ffprobe" in exe:
+                    target = cmd_list[-1]
+                    chosen = candidate_payload if ".tmp." in target else preserved_payload
+                    return subprocess.CompletedProcess(cmd_list, 0, stdout=json.dumps(chosen), stderr="")
+                Path(cmd_list[-1]).write_bytes(b"bad-candidate-bytes")
+                return subprocess.CompletedProcess(cmd_list, 0, stdout="", stderr="")
+
             with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=self._mock_resolve), \
                  mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=self._mock_resolve), \
-                 mock.patch("pipeline.video.assembler.subprocess.run", side_effect=bad_probe_run), \
-                 mock.patch("pipeline.video.ffprobe.subprocess.run", side_effect=bad_probe_run):
+                 mock.patch("pipeline.video.assembler.subprocess.run", side_effect=_path_aware_run), \
+                 mock.patch("pipeline.video.ffprobe.subprocess.run", side_effect=_path_aware_run):
                 m2 = assemble_video(lesson_out)
 
             self.assertEqual(m2.status, "failed")
@@ -475,6 +541,44 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
             self.assertTrue(m2.preserved_existing_output)
             self.assertEqual(existing.read_bytes(), b"original-valid-mp4")
             self.assertEqual([p for p in lesson_out.iterdir() if ".tmp." in p.name], [])
+
+            # Candidate diagnostics live strictly in last_attempt
+            self.assertEqual(m2.last_attempt["status"], "failed")
+            self.assertEqual(m2.last_attempt["validation_status"], "failed")
+            self.assertEqual(m2.last_attempt["candidate_probe"]["width"], 100)
+            self.assertEqual(m2.last_attempt["candidate_probe"]["codec_name"], "vp9")
+            # current_output and top-level actual_* / probe strictly reflect the preserved MP4
+            self.assertTrue(m2.current_output["exists"])
+            self.assertEqual(m2.current_output["origin"], "preserved_from_previous_attempt")
+            self.assertTrue(m2.current_output["verified"])
+            self.assertEqual(m2.current_output["file_size_bytes"], len(b"original-valid-mp4"))
+            self.assertEqual(m2.current_output["probe"]["width"], 320)
+            self.assertEqual(m2.current_output["probe"]["codec_name"], "h264")
+            self.assertEqual(m2.current_output["probe"]["frame_count"], 6)
+            self.assertEqual(m2.actual_resolution, {"width": 320, "height": 180})
+            self.assertEqual(m2.actual_codec, "h264")
+            self.assertEqual(m2.probe["width"], 320)
+
+    def test_validation_failure_without_existing_mp4_reports_no_current_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lesson_out = _create_valid_frame_render(Path(tmp), lesson_id="no-prior-vid")
+            bad_probe_run = _make_mock_subprocess_run(probe_json=_probe_payload(width=100, height=100))
+            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=self._mock_resolve), \
+                 mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=self._mock_resolve), \
+                 mock.patch("pipeline.video.assembler.subprocess.run", side_effect=bad_probe_run), \
+                 mock.patch("pipeline.video.ffprobe.subprocess.run", side_effect=bad_probe_run):
+                manifest = assemble_video(lesson_out)
+
+            self.assertEqual(manifest.status, "failed")
+            self.assertEqual(manifest.last_attempt["candidate_probe"]["width"], 100)
+            self.assertFalse(manifest.current_output["exists"])
+            self.assertEqual(manifest.current_output["origin"], "none")
+            self.assertEqual(manifest.current_output["file_size_bytes"], 0)
+            self.assertFalse(manifest.current_output["verified"])
+            self.assertIsNone(manifest.current_output["probe"])
+            self.assertIsNone(manifest.probe)
+            self.assertIsNone(manifest.actual_resolution)
+            self.assertEqual(manifest.file_size_bytes, 0)
 
     def test_missing_ffprobe_during_assembly_preserves_existing_mp4(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -487,13 +591,22 @@ class TestVideoAssemblerAndAtomicPromotion(unittest.TestCase):
                     raise FFprobeNotFoundError("ffprobe missing")
                 return "/usr/bin/ffmpeg"
 
-            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=_missing_probe):
+            with mock.patch("pipeline.video.assembler.resolve_binary", side_effect=_missing_probe), \
+                 mock.patch("pipeline.video.ffprobe.resolve_binary", side_effect=_missing_probe):
                 manifest = assemble_video(lesson_out)
 
             self.assertEqual(manifest.status, "failed")
             self.assertTrue(manifest.preserved_existing_output)
             self.assertEqual(existing.read_bytes(), b"still-safe")
             self.assertIn("ffprobe missing", manifest.error or "")
+            self.assertEqual(manifest.last_attempt["status"], "failed")
+            self.assertIsNone(manifest.last_attempt["candidate_probe"])
+            self.assertTrue(manifest.current_output["exists"])
+            self.assertEqual(manifest.current_output["origin"], "preserved_from_previous_attempt")
+            self.assertFalse(manifest.current_output["verified"])
+            self.assertIsNone(manifest.current_output["probe"])
+            self.assertIn("ffprobe missing", manifest.current_output["probe_error"] or "")
+            self.assertIsNone(manifest.probe)
 
 
 class TestVideoCLI(unittest.TestCase):
@@ -586,23 +699,36 @@ class TestVideoAssemblyRealFFmpegIntegration(unittest.TestCase):
             self.assertEqual(manifest.actual_pixel_format, "yuv420p")
             self.assertEqual(manifest.actual_resolution, {"width": 320, "height": 180})
             self.assertEqual(manifest.actual_frame_count, 6)
+            self.assertEqual(manifest.last_attempt["status"], "succeeded")
+            self.assertEqual(manifest.current_output["origin"], "promoted_by_last_attempt")
+            self.assertTrue(manifest.current_output["verified"])
 
             val = validate_existing_video(lesson_out)
             self.assertTrue(val.valid, msg=f"Validation errors: {val.errors}")
 
-            # Verify preservation when a subsequent real-FFmpeg run fails validation
+            # Verify preservation and real FFprobe re-verification when re-assembly fails validation
             final_mp4 = lesson_out / "real-ffmpeg-test.mp4"
             original_bytes = final_mp4.read_bytes()
             with mock.patch("pipeline.video.assembler.validate_video_file") as bad_val:
                 bad_val.return_value.valid = False
                 bad_val.return_value.errors = ["forced validation mismatch"]
                 bad_val.return_value.ffprobe_version = manifest.ffprobe_version
-                bad_val.return_value.actual = None
+                bad_val.return_value.actual = {"width": 999, "height": 999, "codec_name": "vp9"}
                 bad_val.return_value.to_dict.return_value = {"valid": False, "errors": ["forced validation mismatch"]}
                 failed = assemble_video(lesson_out, crf=22, preset="ultrafast")
 
             self.assertEqual(failed.status, "failed")
+            self.assertEqual(failed.last_attempt["status"], "failed")
+            self.assertEqual(failed.last_attempt["candidate_probe"]["width"], 999)
             self.assertTrue(failed.preserved_existing_output)
+            self.assertEqual(failed.current_output["origin"], "preserved_from_previous_attempt")
+            self.assertTrue(failed.current_output["verified"])
+            self.assertEqual(failed.current_output["file_size_bytes"], len(original_bytes))
+            self.assertEqual(failed.current_output["probe"]["width"], 320)
+            self.assertEqual(failed.current_output["probe"]["codec_name"], "h264")
+            self.assertEqual(failed.current_output["probe"]["frame_count"], 6)
+            self.assertEqual(failed.actual_resolution, {"width": 320, "height": 180})
+            self.assertEqual(failed.actual_codec, "h264")
             self.assertEqual(final_mp4.read_bytes(), original_bytes)
 
 

@@ -110,6 +110,10 @@ def format_video_manifest_text(manifest: VideoManifest, manifest_path: Optional[
     ]
     if manifest_path is not None:
         lines.append(f"Manifest:   {manifest_path}")
+    if manifest.current_output:
+        origin = manifest.current_output.get("origin", "unknown")
+        verified = manifest.current_output.get("verified", False)
+        lines.append(f"Current:    origin={origin} | verified={verified}")
     if manifest.preserved_existing_output:
         lines.append("Note:       Existing valid output file was preserved.")
     if manifest.error:
