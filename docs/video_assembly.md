@@ -1,0 +1,113 @@
+# Stage 4.2 Video Assembly and Output Validation
+
+Stage 4.2 converts validated Stage 4.1 frame sequences (`output/<lesson_id>/frames/`) into final constant-frame-rate MP4 videos using FFmpeg, and verifies every output with FFprobe before promoting it atomically.
+
+> Stage 4.2 covers **silent video assembly and output validation only**. Narration, audio mixing, BGM, and subtitles belong to Stage 4.3+.
+
+## Prerequisites: FFmpeg and FFprobe
+
+Both `ffmpeg` and `ffprobe` are required for real video assembly (unit tests use mocks and do **not** require FFmpeg):
+
+- **Recommended:** Install FFmpeg and add its `bin/` directory to your system `PATH`.
+- **Alternative:** Set environment variables `MATHPRO_FFMPEG_BINARY` and `MATHPRO_FFPROBE_BINARY`, or pass `--ffmpeg-binary` / `--ffprobe-binary` on the CLI.
+
+Verify availability:
+
+```bash
+ffmpeg -version
+ffprobe -version
+```
+
+## Architecture
+
+```text
+pipeline/
+  assemble.py                    # Standalone CLI (python -m pipeline.assemble)
+  video/
+    __init__.py
+    models.py                    # VideoEncodingSettings, VideoProbeMetadata, VideoValidationResult, VideoManifest
+    ffprobe.py                   # Binary resolution, FFprobe metadata probing, strict MP4 validation
+    assembler.py                 # Source verification, FFmpeg execution, atomic MP4 promotion & manifest
+```
+
+Output directory structure:
+
+```text
+output/
+  <lesson_id>/
+    frames/                      # Stage 4.1 validated frames (read-only input)
+    logs/
+      ffmpeg.log                 # Full FFmpeg command, exit code, stdout, stderr
+      video.log                  # Stage 4.2 assembly and validation summary
+    render_manifest.json         # Stage 4.1 frame render manifest (never modified by Stage 4.2)
+    video_manifest.json          # Stage 4.2 atomic video manifest
+    <lesson_id>.mp4              # Final validated MP4 (promoted atomically)
+```
+
+## Supported Encoding Options
+
+Defaults are read from the lesson configuration's `video` section when present, with these fallbacks:
+
+| Option | CLI Flag | Default | Supported Values |
+| --- | --- | --- | --- |
+| Codec | `--codec` | `libx264` | `libx264`, `libx265` |
+| Pixel format | `--pixel-format` | `yuv420p` | `yuv420p`, `yuv422p`, `yuv444p`, `yuv420p10le` |
+| Quality (CRF) | `--crf` | `18` | integer `0..51` |
+| Preset | `--preset` | `medium` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow` |
+
+`yuv420p` requires even frame width and height. All assembled videos use constant frame rate (`-vsync cfr -r <fps>`), no audio track (`-an`), and fast-start web playback (`-movflags +faststart`).
+
+## CLI Usage
+
+```bash
+# Assemble an existing validated Stage 4.1 render directory
+python -m pipeline.assemble output/pythagorean-theorem-3d
+
+# Assemble with explicit output path and encoding overrides
+python -m pipeline.assemble output/pythagorean-theorem-3d/render_manifest.json \
+  --output output/pythagorean-theorem-3d/custom.mp4 --crf 20 --preset slow
+
+# Validate an existing MP4 without re-encoding
+python -m pipeline.assemble output/pythagorean-theorem-3d --validate-only
+
+# Stage 4.1 + Stage 4.2 combined via pipeline.render (default behavior of pipeline.render is unchanged)
+python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json --assemble
+python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json --assemble-only
+python -m pipeline.render lessons/pythagorean_theorem/lesson.config.json --validate-video
+```
+
+Exit codes: `0` on success/valid, `1` on assembly/FFmpeg/FFprobe/validation failure, `2` on invalid CLI arguments or missing/invalid source frame manifest or config.
+
+## Validation Behavior
+
+Before invoking FFmpeg, Stage 4.2 verifies `render_manifest.json` (`status == "succeeded"`, `validation.valid == true`, `rendered_frame_count == total_expected_frames`, empty `failed_frame_indices`) and re-runs Stage 4.1's `validate_rendered_frames()` against disk.
+
+After FFmpeg writes to a sibling temporary `.mp4`, FFprobe validates:
+
+1. `file_exists_and_nonzero`: file exists and has nonzero byte size.
+2. `container_format`: `mp4` is present in `format.format_name`.
+3. `codec`: `codec_name` matches expected (`libx264` -> `h264`, `libx265` -> `hevc`).
+4. `resolution`: exact `width × height` match.
+5. `pixel_format`: exact `pix_fmt` match.
+6. `frame_rate`: rejects missing/zero rates, checks `avg_frame_rate` and `r_frame_rate` match `expected_fps` (±0.01) and do not diverge (>0.05, catching VFR).
+7. `duration`: checks duration against both `frame_count / fps` and `expected_duration` (±`max(0.05, 1/fps)`).
+8. `frame_count`: compares `nb_frames` (falling back to `nb_read_packets` via `-count_packets`). If both are unavailable, emits an explicit `FRAME_COUNT_UNAVAILABLE` warning and requires `round(duration * fps) == expected_frame_count`.
+
+Only when validation passes is the temporary MP4 promoted to the final path via `os.replace()`. If FFmpeg or validation fails, the temporary file is removed and any existing valid MP4 is preserved untouched.
+
+## Video Manifest Format
+
+`video_manifest.json` is written atomically and records:
+
+- `lesson_id`, `source_frame_manifest`, `config_path`, `output_filename`, `output_path`, `file_size_bytes`
+- Expected and actual `fps`, `resolution`, `frame_count`, `duration`, `codec`, `pixel_format`, plus `crf` and `preset`
+- `status`, `assembly_status`, `validation_status`, `promoted`, `preserved_existing_output`
+- `started_at`, `finished_at`, `elapsed_seconds`, `ffmpeg_version`, `ffprobe_version`, `ffmpeg_command`
+- `validation` (full `VideoValidationResult`), `probe` (normalized FFprobe metadata), `git_commit_sha`, `error`
+
+## Troubleshooting
+
+- **`ffmpeg executable not found` / `ffprobe executable not found`:** Add FFmpeg's `bin/` directory to `PATH`, set `MATHPRO_FFMPEG_BINARY` / `MATHPRO_FFPROBE_BINARY`, or pass `--ffmpeg-binary` / `--ffprobe-binary`.
+- **`Source frame render has status 'failed'` or disk integrity failure:** Re-run Stage 4.1 (`python -m pipeline.render <config>`) to regenerate a valid frame sequence before assembling.
+- **`Pixel format 'yuv420p' requires even dimensions`:** Use even width/height or choose a different pixel format.
+- **`FFprobe validation failed`:** Check `logs/video.log` and `logs/ffmpeg.log` for exact check mismatches; any prior valid MP4 remains intact.
